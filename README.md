@@ -51,3 +51,6 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
 Outputs a single self-contained `dist\BinItOrKeepIt.exe`.
+
+---
+*Note: Built with AI assistance.*

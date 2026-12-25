@@ -10,3 +10,6 @@
 - Multi-tier fallback decoder for `.mpo` (Frame 1), truncated/corrupt-APPn/CMYK JPEGs, misnamed formats, and embedded EXIF thumbnails.
 - Actionable dark error card with file size, magic-byte MIME detection, full path, **Open in System Viewer**, and **Reveal in Folder**.
 - Dark Finish & Review thumbnail grid with click-to-toggle Keep, amber `Unreadable` warning badges, safe Windows Recycle Bin deletion, and session resume persistence.
+
+---
+*Note: Built with AI assistance.*
