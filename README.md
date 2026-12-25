@@ -8,12 +8,41 @@
   A lightweight Windows desktop app for quickly sorting through large folders of photos one by one — with consistent dark mode, optional move-to-folder organising, smooth scroll-wheel zoom, automatic fallback decoding for <code>.mpo</code> and non-standard JPEGs, a safe Recycle Bin review screen, and built-in update checks.
 </p>
 
+<p align="center">
+  <img src="assets/screenshots/sorting.jpg" alt="BinIt or KeepIt sorting screen" width="100%" />
+</p>
+
 ---
 
 ## Download & Run (Windows 10 / 11)
 1. Download **`BinItOrKeepIt.exe`** from the latest [GitHub Release](../../releases/latest).
 2. Place it anywhere (for example, straight on your Desktop) and double-click to run.
-3. **No installer, Python, or extra runtime required** — it runs using built-in Windows .NET Framework 4.8 (~165 KB single executable) and works completely offline (only using the internet if you check for updates).
+3. **No installer, Python, or extra runtime required** — it runs using built-in Windows .NET Framework 4.8 (~168 KB single executable) and works completely offline (only using the internet if you check for updates).
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/home.png" alt="Home screen and folder picker" height="320" />
+      <br />
+      <sub><strong>Home &amp; Folder Picker</strong> — choose any folder (with optional subfolders) and resume where you left off.</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/move-sidebar.png" alt="Optional Sort into Folders sidebar" height="320" />
+      <br />
+      <sub><strong>Sort into Folders</strong> — optional collapsible sidebar to tick a destination folder for kept photos.</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="assets/screenshots/review.jpg" alt="Review and Confirm screen with move and bin previews" width="100%" />
+  <br />
+  <sub><strong>Review &amp; Confirm</strong> — preview both moving and binned photos and click any card to change your mind before anything is touched.</sub>
+</p>
 
 ---
 
