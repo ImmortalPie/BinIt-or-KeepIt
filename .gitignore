@@ -1,0 +1,18 @@
+# Secrets & local config
+.env
+.env.*
+
+# Build & release artifacts
+dist/
+obj/
+bin/
+*.exe
+*.pdb
+
+# Runtime, data & logs
+node_modules/
+data/
+runtime/
+*.log
+.tmp/
+test_photos/
