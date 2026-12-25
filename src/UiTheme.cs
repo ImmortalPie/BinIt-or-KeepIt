@@ -57,6 +57,7 @@ namespace BinItOrKeepIt
 
         public static readonly SolidColorBrush AccentBlueBg = FreezeBrush("#1E2E3B");
         public static readonly SolidColorBrush AccentBlueBorder = FreezeBrush("#375973");
+        public static readonly SolidColorBrush AccentBlueText = FreezeBrush("#A8D4F5");
 
         public static readonly SolidColorBrush AccentGreenBg = FreezeBrush("#1C3426");
         public static readonly SolidColorBrush AccentGreenBorder = FreezeBrush("#3A8C5C");
@@ -486,6 +487,41 @@ namespace BinItOrKeepIt
             return CreateVectorIcon(
                 "M12,3.5 L21,19.5 L3,19.5 Z M12,9.5 L12,14 M12,17 L12,17.2",
                 color, size, true, 2.1);
+        }
+
+        public static UIElement CreatePlusIcon(Brush color, double size)
+        {
+            return CreateVectorIcon(
+                "M12,5 L12,19 M5,12 L19,12",
+                color, size, true, 2.3);
+        }
+
+        public static UIElement CreateCloseIcon(Brush color, double size)
+        {
+            return CreateVectorIcon(
+                "M6,6 L18,18 M18,6 L6,18",
+                color, size, true, 2.2);
+        }
+
+        public static UIElement CreateFolderMoveIcon(Brush color, double size)
+        {
+            return CreateVectorIcon(
+                "M3,7 C3,5.9 3.9,5 5,5 L9.2,5 L11.2,7.5 L19,7.5 C20.1,7.5 21,8.4 21,9.5 L21,17.5 C21,18.6 20.1,19.5 19,19.5 L5,19.5 C3.9,19.5 3,18.6 3,17.5 Z M10,13.5 L15.5,13.5 M13,11 L15.5,13.5 L13,16",
+                color, size, true, 1.9);
+        }
+
+        public static UIElement CreateDownloadIcon(Brush color, double size)
+        {
+            return CreateVectorIcon(
+                "M12,4 L12,15 M7.5,10.5 L12,15 L16.5,10.5 M5,19 L19,19",
+                color, size, true, 2.1);
+        }
+
+        public static UIElement CreateUpdateCheckIcon(Brush color, double size)
+        {
+            return CreateVectorIcon(
+                "M20,12 A8,8 0 1 1 17.6,6.3 M20,4 L20,8.5 L15.5,8.5",
+                color, size, true, 2.0);
         }
 
         public static string Plural(int count, string singular, string plural)

@@ -29,6 +29,60 @@ namespace BinItOrKeepIt
             }
         }
 
+        public List<string> GetMoveFolders()
+        {
+            if (_state.MoveFolders == null)
+            {
+                _state.MoveFolders = new List<string>();
+            }
+            return new List<string>(_state.MoveFolders);
+        }
+
+        public bool AddMoveFolder(string folderPath)
+        {
+            if (string.IsNullOrWhiteSpace(folderPath)) return false;
+
+            string norm = NormalizeFolder(folderPath);
+            if (_state.MoveFolders == null)
+            {
+                _state.MoveFolders = new List<string>();
+            }
+
+            for (int i = 0; i < _state.MoveFolders.Count; i++)
+            {
+                if (string.Equals(NormalizeFolder(_state.MoveFolders[i]), norm, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+
+            _state.MoveFolders.Add(norm);
+            SaveToDisk();
+            return true;
+        }
+
+        public bool RemoveMoveFolder(string folderPath)
+        {
+            if (string.IsNullOrWhiteSpace(folderPath) || _state.MoveFolders == null) return false;
+
+            string norm = NormalizeFolder(folderPath);
+            bool removed = false;
+            for (int i = _state.MoveFolders.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(NormalizeFolder(_state.MoveFolders[i]), norm, StringComparison.OrdinalIgnoreCase))
+                {
+                    _state.MoveFolders.RemoveAt(i);
+                    removed = true;
+                }
+            }
+
+            if (removed)
+            {
+                SaveToDisk();
+            }
+            return removed;
+        }
+
         public SavedSession FindSession(string folderPath, bool includeSubfolders)
         {
             string norm = NormalizeFolder(folderPath);
@@ -44,7 +98,13 @@ namespace BinItOrKeepIt
             return null;
         }
 
-        public void SaveSession(string folderPath, bool includeSubfolders, int currentIndex, IList<string> photoPaths, Dictionary<string, PhotoDecision> decisions)
+        public void SaveSession(
+            string folderPath,
+            bool includeSubfolders,
+            int currentIndex,
+            IList<string> photoPaths,
+            Dictionary<string, PhotoDecision> decisions,
+            Dictionary<string, string> moveDestinations)
         {
             if (string.IsNullOrEmpty(folderPath)) return;
 
@@ -68,6 +128,16 @@ namespace BinItOrKeepIt
                 SavedDecisionEntry entry = new SavedDecisionEntry();
                 entry.RelativePath = MakeRelativePath(norm, kv.Key);
                 entry.Decision = (int)kv.Value;
+
+                if (kv.Value == PhotoDecision.Keep && moveDestinations != null)
+                {
+                    string moveDest;
+                    if (moveDestinations.TryGetValue(kv.Key, out moveDest) && !string.IsNullOrEmpty(moveDest))
+                    {
+                        entry.MoveFolder = moveDest;
+                    }
+                }
+
                 existing.Decisions.Add(entry);
             }
 
@@ -131,6 +201,36 @@ namespace BinItOrKeepIt
             return restored;
         }
 
+        public Dictionary<string, string> RestoreMoveDestinations(SavedSession session, string folderPath, IList<string> currentPhotos)
+        {
+            Dictionary<string, string> restored = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (session == null || session.Decisions == null || currentPhotos == null)
+            {
+                return restored;
+            }
+
+            string norm = NormalizeFolder(folderPath);
+            HashSet<string> validPhotos = new HashSet<string>(currentPhotos, StringComparer.OrdinalIgnoreCase);
+
+            for (int i = 0; i < session.Decisions.Count; i++)
+            {
+                SavedDecisionEntry entry = session.Decisions[i];
+                if (entry == null || string.IsNullOrEmpty(entry.RelativePath)) continue;
+                if (entry.Decision != (int)PhotoDecision.Keep || string.IsNullOrEmpty(entry.MoveFolder)) continue;
+
+                string fullPath = Path.IsPathRooted(entry.RelativePath)
+                    ? entry.RelativePath
+                    : Path.Combine(norm, entry.RelativePath);
+
+                if (validPhotos.Contains(fullPath))
+                {
+                    restored[fullPath] = NormalizeFolder(entry.MoveFolder);
+                }
+            }
+
+            return restored;
+        }
+
         private static string NormalizeFolder(string path)
         {
             if (string.IsNullOrEmpty(path)) return string.Empty;
@@ -164,6 +264,7 @@ namespace BinItOrKeepIt
                     if (data != null)
                     {
                         if (data.Sessions == null) data.Sessions = new List<SavedSession>();
+                        if (data.MoveFolders == null) data.MoveFolders = new List<string>();
                         return data;
                     }
                 }

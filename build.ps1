@@ -51,8 +51,10 @@ $Sources = @(
     "src\NativeShell.cs",
     "src\PhotoLoader.cs",
     "src\SessionStore.cs",
+    "src\UpdateChecker.cs",
     "src\UiTheme.cs",
     "src\ExitPromptDialog.cs",
+    "src\UpdateDialog.cs",
     "src\MainWindow.cs",
     "src\Program.cs"
 ) | ForEach-Object { Join-Path $Root $_ }

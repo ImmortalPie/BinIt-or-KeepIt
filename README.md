@@ -5,7 +5,7 @@
 <h1 align="center">BinIt or KeepIt</h1>
 
 <p align="center">
-  A lightweight, offline Windows desktop app for quickly sorting through large folders of photos one by one — with consistent dark mode, smooth scroll-wheel zoom, automatic fallback decoding for <code>.mpo</code> and non-standard JPEGs, and a safe Recycle Bin review screen.
+  A lightweight Windows desktop app for quickly sorting through large folders of photos one by one — with consistent dark mode, optional move-to-folder organising, smooth scroll-wheel zoom, automatic fallback decoding for <code>.mpo</code> and non-standard JPEGs, a safe Recycle Bin review screen, and built-in update checks.
 </p>
 
 ---
@@ -13,12 +13,14 @@
 ## Download & Run (Windows 10 / 11)
 1. Download **`BinItOrKeepIt.exe`** from the latest [GitHub Release](../../releases/latest).
 2. Place it anywhere (for example, straight on your Desktop) and double-click to run.
-3. **No installer, Python, or extra runtime required** — it runs completely offline using built-in Windows .NET Framework 4.8 (~135 KB single executable).
+3. **No installer, Python, or extra runtime required** — it runs using built-in Windows .NET Framework 4.8 (~165 KB single executable) and works completely offline (only using the internet if you check for updates).
 
 ---
 
 ## Features
-- **Foolproof Safety:** Nothing is moved or deleted during sorting. Confirmed items are always sent to the **Windows Recycle Bin** — never permanently deleted.
+- **Foolproof Safety:** Nothing is moved or deleted during sorting. Confirmed deletions always go to the **Windows Recycle Bin** — never permanently deleted — and folder moves automatically rename conflicts (`IMG_1234 (1).jpg`) rather than replacing existing files.
+- **Optional "Move to Folder" Sidebar:** Collapsible right-hand **Sort into Folders** panel lets you add favourite destination folders (remembered across sessions), tick one folder per photo while sorting, review all queued moves before confirming, and physically move photos on finish.
+- **Built-in Update Check:** Quiet version label and **Check for Updates** link on the Home screen (plus a silent, non-blocking check on launch) that notifies you when a newer portable `.exe` is available.
 - **Unified Dark Mode:** Consistent dark theme across the Home picker, Sort screen, Finish & Review grid, Completion screen, modals, tooltips, and scrollbars.
 - **EXIF Auto-Rotation & Plain-English Dates:** Sideways phone photos display upright automatically, with a clean *Date Taken* caption beneath each photo.
 - **Smooth Scroll-Wheel Zoom & Pan:** Scroll to zoom in/out centered on your cursor (`1.0×`–`6.0×`), drag to pan, and double-click (or press `0` / `R`) to reset.
@@ -32,7 +34,7 @@
 
 | Key / Input | Action |
 |---|---|
-| `Left Arrow` / `Right Arrow` | Previous / Next photo (non-destructive) |
+| `Left Arrow` / `Right Arrow` | Previous / Next photo (non-destructive; `Right Arrow` also saves & advances if a destination folder is ticked) |
 | `D` | **Bin It** (mark for deletion & advance) |
 | `K` | **Keep It** (mark to keep & advance) |
 | `Z` or `Backspace` | **Undo** last triage decision |

@@ -17,6 +17,14 @@ namespace BinItOrKeepIt
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool MoveFileExW(string lpExistingFileName, string lpNewFileName, uint dwFlags);
+
+        private const uint MOVEFILE_COPY_ALLOWED = 0x00000002;
+        private const uint MOVEFILE_WRITE_THROUGH = 0x00000008;
+        private const int ERROR_FILE_EXISTS = 80;
+        private const int ERROR_ALREADY_EXISTS = 183;
+
         public static void EnableDarkTitleBar(Window window)
         {
             if (window == null) return;
@@ -92,20 +100,47 @@ namespace BinItOrKeepIt
             }
         }
 
+        public static void OpenUrl(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return;
+            if (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                && !url.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = url;
+                psi.UseShellExecute = true;
+                Process.Start(psi);
+            }
+            catch
+            {
+                // Best-effort browser launch
+            }
+        }
+
         public static string PickFolder(Window owner, string initialFolder)
         {
+            return PickFolder(owner, initialFolder, "Choose a Photo Folder", false);
+        }
+
+        public static string PickFolder(Window owner, string initialFolder, string title, bool allowNewFolder)
+        {
             IntPtr hwnd = owner != null ? new WindowInteropHelper(owner).Handle : IntPtr.Zero;
-            string picked = TryPickWithVistaDialog(hwnd, initialFolder);
+            string picked = TryPickWithVistaDialog(hwnd, initialFolder, title);
             if (picked != null)
             {
                 return picked.Length == 0 ? null : picked;
             }
 
-            return PickWithLegacyFallback(initialFolder);
+            return PickWithLegacyFallback(initialFolder, title, allowNewFolder);
         }
 
         // Returns: folder path on OK, "" on Cancel, null if COM dialog failed to initialize.
-        private static string TryPickWithVistaDialog(IntPtr hwnd, string initialFolder)
+        private static string TryPickWithVistaDialog(IntPtr hwnd, string initialFolder, string title)
         {
             IModalFolderDialog dialog = null;
             IShellFolderItem initialItem = null;
@@ -126,7 +161,7 @@ namespace BinItOrKeepIt
                 // PickFolders (0x20) | ForceFileSystem (0x40) | PathMustExist (0x800)
                 options |= 0x00000020u | 0x00000040u | 0x00000800u;
                 dialog.SetOptions(options);
-                dialog.SetTitle("Choose a Photo Folder");
+                dialog.SetTitle(string.IsNullOrEmpty(title) ? "Choose a Folder" : title);
 
                 string startDir = ResolveInitialDirectory(initialFolder);
                 if (!string.IsNullOrEmpty(startDir) && Directory.Exists(startDir))
@@ -182,12 +217,12 @@ namespace BinItOrKeepIt
             }
         }
 
-        private static string PickWithLegacyFallback(string initialFolder)
+        private static string PickWithLegacyFallback(string initialFolder, string title, bool allowNewFolder)
         {
             using (System.Windows.Forms.FolderBrowserDialog dlg = new System.Windows.Forms.FolderBrowserDialog())
             {
-                dlg.Description = "Choose a folder of photos to sort";
-                dlg.ShowNewFolderButton = false;
+                dlg.Description = string.IsNullOrEmpty(title) ? "Choose a folder" : title;
+                dlg.ShowNewFolderButton = allowNewFolder;
                 string startDir = ResolveInitialDirectory(initialFolder);
                 if (!string.IsNullOrEmpty(startDir) && Directory.Exists(startDir))
                 {
@@ -263,6 +298,109 @@ namespace BinItOrKeepIt
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// Safely moves each kept photo to its chosen destination folder.
+        /// Never replaces an existing file (adds a numbered suffix instead) and skips missing destination folders.
+        /// </summary>
+        public static MoveBatchResult MoveFilesToFolders(IList<MoveRequest> requests, Action<int, int> onProgress)
+        {
+            MoveBatchResult result = new MoveBatchResult();
+            int total = requests != null ? requests.Count : 0;
+
+            for (int i = 0; i < total; i++)
+            {
+                MoveRequest req = requests[i];
+                if (req == null || string.IsNullOrEmpty(req.SourcePath) || string.IsNullOrEmpty(req.DestinationFolder))
+                {
+                    if (onProgress != null) onProgress(i + 1, total);
+                    continue;
+                }
+
+                string src = req.SourcePath;
+                string destDir = req.DestinationFolder.TrimEnd('\\', '/');
+
+                try
+                {
+                    if (!Directory.Exists(destDir))
+                    {
+                        int prev;
+                        result.MissingFolders.TryGetValue(destDir, out prev);
+                        result.MissingFolders[destDir] = prev + 1;
+                    }
+                    else if (!File.Exists(src))
+                    {
+                        result.FailedFiles.Add(Path.GetFileName(src));
+                    }
+                    else
+                    {
+                        string srcDir = (Path.GetDirectoryName(src) ?? string.Empty).TrimEnd('\\', '/');
+                        if (string.Equals(srcDir, destDir, StringComparison.OrdinalIgnoreCase))
+                        {
+                            result.AlreadyInFolderCount++;
+                        }
+                        else if (TrySafeMoveFile(src, destDir))
+                        {
+                            result.MovedCount++;
+                        }
+                        else
+                        {
+                            result.FailedFiles.Add(Path.GetFileName(src));
+                        }
+                    }
+                }
+                catch
+                {
+                    result.FailedFiles.Add(Path.GetFileName(src));
+                }
+
+                if (onProgress != null)
+                {
+                    onProgress(i + 1, total);
+                }
+            }
+
+            return result;
+        }
+
+        private static bool TrySafeMoveFile(string sourcePath, string destDir)
+        {
+            string fileName = Path.GetFileName(sourcePath);
+            string baseName = Path.GetFileNameWithoutExtension(sourcePath);
+            string ext = Path.GetExtension(sourcePath);
+
+            int suffix = 0;
+            for (int attempt = 0; attempt < 1000; attempt++)
+            {
+                string candidateName = suffix == 0
+                    ? fileName
+                    : string.Format("{0} ({1}){2}", baseName, suffix, ext);
+                string destPath = Path.Combine(destDir, candidateName);
+
+                if (File.Exists(destPath) || Directory.Exists(destPath))
+                {
+                    suffix++;
+                    continue;
+                }
+
+                bool moved = MoveFileExW(sourcePath, destPath, MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH);
+                if (moved)
+                {
+                    return true;
+                }
+
+                int err = Marshal.GetLastWin32Error();
+                if (err == ERROR_FILE_EXISTS || err == ERROR_ALREADY_EXISTS)
+                {
+                    suffix++;
+                    continue;
+                }
+
+                return false;
+            }
+
+            return false;
         }
 
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]

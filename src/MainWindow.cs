@@ -34,9 +34,17 @@ namespace BinItOrKeepIt
         private FolderScanResult _scanResult;
         private readonly Dictionary<string, PhotoDecision> _decisions =
             new Dictionary<string, PhotoDecision>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _moveDestinations =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _unreadableFiles =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Stack<UndoEntry> _undoStack = new Stack<UndoEntry>();
+
+        private List<string> _savedMoveFolders = new List<string>();
+        private string _currentCheckedFolder = null;
+        private bool _isSidebarOpen = false;
+        private bool _isCheckingUpdates = false;
+        private bool _autoUpdatePromptShown = false;
 
         private int _currentIndex = 0;
         private int _loadGeneration = 0;
@@ -76,6 +84,7 @@ namespace BinItOrKeepIt
         private Button _startFreshButton;
         private Button _resumeButton;
         private Button _startSortingButton;
+        private Button _checkUpdatesButton;
         private SavedSession _pendingSavedSession;
 
         // Sorting controls
@@ -83,10 +92,16 @@ namespace BinItOrKeepIt
         private Border _statusBadge;
         private TextBlock _statusBadgeText;
         private TextBlock _progressText;
+        private Button _sidebarToggleButton;
         private Button _finishReviewButton;
         private Border _progressBarFill;
         private Grid _progressBarTrack;
         private Grid _photoStage;
+        private Border _folderSidebar;
+        private StackPanel _folderListPanel;
+        private TextBlock _folderEmptyHint;
+        private readonly Dictionary<string, FolderRowRefs> _folderRowRefs =
+            new Dictionary<string, FolderRowRefs>(StringComparer.OrdinalIgnoreCase);
         private Image _photoImage;
         private ScaleTransform _photoScale;
         private TranslateTransform _photoTranslate;
@@ -109,10 +124,19 @@ namespace BinItOrKeepIt
         private TextBlock _reviewHeaderText;
         private TextBlock _reviewSubText;
         private ScrollViewer _reviewScroll;
+        private Border _reviewMoveSection;
+        private TextBlock _reviewMoveTitleText;
+        private Button _reviewMoveToggleBtn;
+        private StackPanel _reviewMoveListPanel;
+        private bool _reviewMovePreviewsVisible = true;
+        private readonly List<ReviewMoveGroupRefs> _reviewMoveGroupRefs = new List<ReviewMoveGroupRefs>();
+        private TextBlock _reviewBinSectionHeader;
         private WrapPanel _reviewWrapPanel;
         private Border _reviewEmptyState;
         private Button _backToSortingButton;
         private Button _confirmRecycleButton;
+        private Button _confirmMoveOnlyButton;
+        private Button _confirmOrganiseButton;
         private Button _finishKeepAllButton;
 
         // Complete controls
@@ -120,6 +144,22 @@ namespace BinItOrKeepIt
         private TextBlock _completeBodyText;
         private Border _completeWarningBox;
         private TextBlock _completeWarningText;
+
+        private sealed class FolderRowRefs
+        {
+            public Border RowBorder;
+            public Border CheckBoxBorder;
+            public UIElement CheckMark;
+            public TextBlock NameText;
+        }
+
+        private sealed class ReviewMoveGroupRefs
+        {
+            public string DestinationFolder;
+            public TextBlock SummaryText;
+            public WrapPanel ThumbPanel;
+            public List<string> PhotoPaths;
+        }
 
         private sealed class ReviewCardRefs
         {
@@ -130,6 +170,8 @@ namespace BinItOrKeepIt
             public TextBlock StatusPillText;
             public Border UnreadablePill;
             public Border KeptOverlay;
+            public bool IsMoveCard;
+            public string OriginalMoveFolder;
         }
 
         public MainWindow()
@@ -153,10 +195,14 @@ namespace BinItOrKeepIt
                 Icon = appIcon;
             }
 
+            _savedMoveFolders = _sessionStore.GetMoveFolders();
+
             BuildLayout(appIcon);
+            RebuildFolderSidebarList();
             SwitchScreen(AppScreen.Home);
 
             SourceInitialized += (s, e) => NativeShell.EnableDarkTitleBar(this);
+            Loaded += (s, e) => RunUpdateCheck(false);
             PreviewKeyDown += OnWindowPreviewKeyDown;
             Closing += OnWindowClosing;
         }
@@ -380,7 +426,106 @@ namespace BinItOrKeepIt
             card.Child = stack;
             scroller.Content = card;
             host.Children.Add(scroller);
+
+            // Quiet bottom-right version label + Check for Updates link
+            StackPanel versionBar = new StackPanel();
+            versionBar.Orientation = Orientation.Horizontal;
+            versionBar.HorizontalAlignment = HorizontalAlignment.Right;
+            versionBar.VerticalAlignment = VerticalAlignment.Bottom;
+            versionBar.Margin = new Thickness(0, 0, 22, 14);
+
+            TextBlock versionLabel = new TextBlock();
+            versionLabel.Text = "v" + UpdateChecker.AppVersion;
+            versionLabel.FontSize = 13.5;
+            versionLabel.Foreground = UiTheme.TextMuted;
+            versionLabel.VerticalAlignment = VerticalAlignment.Center;
+            versionBar.Children.Add(versionLabel);
+
+            TextBlock dotSep = new TextBlock();
+            dotSep.Text = "  •  ";
+            dotSep.FontSize = 13.5;
+            dotSep.Foreground = UiTheme.TextMuted;
+            dotSep.VerticalAlignment = VerticalAlignment.Center;
+            versionBar.Children.Add(dotSep);
+
+            _checkUpdatesButton = UiTheme.CreateStyledButton(
+                "Check for Updates",
+                UiTheme.CreateUpdateCheckIcon(UiTheme.TextSecondary, 14),
+                Brushes.Transparent,
+                UiTheme.SurfaceElevated,
+                UiTheme.SurfaceHover,
+                UiTheme.TextSecondary,
+                null,
+                13.5,
+                FontWeights.Medium,
+                8,
+                new Thickness(10, 6, 10, 6));
+            _checkUpdatesButton.VerticalAlignment = VerticalAlignment.Center;
+            _checkUpdatesButton.Click += OnCheckForUpdatesClicked;
+            versionBar.Children.Add(_checkUpdatesButton);
+
+            host.Children.Add(versionBar);
             return host;
+        }
+
+        private void OnCheckForUpdatesClicked(object sender, RoutedEventArgs e)
+        {
+            RunUpdateCheck(true);
+        }
+
+        private void RunUpdateCheck(bool isManual)
+        {
+            if (_isCheckingUpdates) return;
+            _isCheckingUpdates = true;
+
+            if (isManual && _checkUpdatesButton != null)
+            {
+                _checkUpdatesButton.IsEnabled = false;
+                UiTheme.SetButtonLabel(_checkUpdatesButton, "Checking...");
+            }
+
+            Task.Run(() => UpdateChecker.CheckForUpdates()).ContinueWith(t =>
+            {
+                UpdateCheckResult result = (t.IsFaulted || t.IsCanceled || t.Result == null)
+                    ? new UpdateCheckResult { Status = UpdateCheckStatus.Failed }
+                    : t.Result;
+
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    _isCheckingUpdates = false;
+
+                    if (_checkUpdatesButton != null)
+                    {
+                        _checkUpdatesButton.IsEnabled = true;
+                        UiTheme.SetButtonLabel(_checkUpdatesButton, "Check for Updates");
+                    }
+
+                    if (!IsLoaded) return;
+
+                    if (result.Status == UpdateCheckStatus.UpdateAvailable)
+                    {
+                        if (isManual || (!_autoUpdatePromptShown && _currentScreen == AppScreen.Home))
+                        {
+                            _autoUpdatePromptShown = true;
+                            UpdateDialog.ShowUpdateAvailable(this, result.LatestVersion, result.DownloadUrl);
+                        }
+                    }
+                    else if (isManual)
+                    {
+                        if (result.Status == UpdateCheckStatus.UpToDate)
+                        {
+                            UpdateDialog.ShowInfo(this, "Up to Date", "You're already using the latest version!");
+                        }
+                        else
+                        {
+                            UpdateDialog.ShowInfo(
+                                this,
+                                "Check for Updates",
+                                "Could not check for updates right now. Please check your internet connection.");
+                        }
+                    }
+                }));
+            });
         }
 
         private void OnChooseFolderClicked(object sender, RoutedEventArgs e)
@@ -475,8 +620,10 @@ namespace BinItOrKeepIt
 
             _sessionStore.ClearSession(_scanResult.FolderPath, _scanResult.IncludeSubfolders);
             _decisions.Clear();
+            _moveDestinations.Clear();
             _unreadableFiles.Clear();
             _undoStack.Clear();
+            _currentCheckedFolder = null;
             _photoLoader.ClearCache();
             _currentIndex = 0;
             SwitchScreen(AppScreen.Sorting);
@@ -488,8 +635,10 @@ namespace BinItOrKeepIt
             if (_scanResult == null || _scanResult.PhotoPaths.Count == 0) return;
 
             _decisions.Clear();
+            _moveDestinations.Clear();
             _unreadableFiles.Clear();
             _undoStack.Clear();
+            _currentCheckedFolder = null;
             _photoLoader.ClearCache();
 
             if (_pendingSavedSession != null)
@@ -501,6 +650,15 @@ namespace BinItOrKeepIt
                 foreach (KeyValuePair<string, PhotoDecision> kv in restored)
                 {
                     _decisions[kv.Key] = kv.Value;
+                }
+
+                Dictionary<string, string> restoredMoves = _sessionStore.RestoreMoveDestinations(
+                    _pendingSavedSession,
+                    _scanResult.FolderPath,
+                    _scanResult.PhotoPaths);
+                foreach (KeyValuePair<string, string> kv in restoredMoves)
+                {
+                    _moveDestinations[kv.Key] = kv.Value;
                 }
 
                 int idx = _pendingSavedSession.CurrentIndex;
@@ -526,8 +684,7 @@ namespace BinItOrKeepIt
             Grid host = new Grid();
             host.Background = UiTheme.BgCanvas;
             host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Top bar
-            host.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Photo stage
-            host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Date caption
+            host.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Photo stage + optional right sidebar
             host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Bottom action bar
 
             // TOP BAR
@@ -591,7 +748,28 @@ namespace BinItOrKeepIt
             Grid.SetColumn(_progressText, 1);
             topBar.Children.Add(_progressText);
 
-            // Right: Finish & Review button
+            // Right: Sort into Folders toggle + Finish & Review button
+            StackPanel rightGroup = new StackPanel();
+            rightGroup.Orientation = Orientation.Horizontal;
+            rightGroup.HorizontalAlignment = HorizontalAlignment.Right;
+            rightGroup.VerticalAlignment = VerticalAlignment.Center;
+
+            _sidebarToggleButton = UiTheme.CreateStyledButton(
+                "Sort into Folders",
+                UiTheme.CreateFolderMoveIcon(UiTheme.TextPrimary, 18),
+                UiTheme.SurfaceElevated,
+                UiTheme.SurfaceHover,
+                UiTheme.SurfacePressed,
+                UiTheme.TextPrimary,
+                UiTheme.BorderStrong,
+                16,
+                FontWeights.Medium,
+                10,
+                new Thickness(16, 9, 16, 9));
+            _sidebarToggleButton.Margin = new Thickness(0, 0, 10, 0);
+            _sidebarToggleButton.Click += OnToggleSidebarClicked;
+            rightGroup.Children.Add(_sidebarToggleButton);
+
             _finishReviewButton = UiTheme.CreateStyledButton(
                 "Finish & Review",
                 UiTheme.CreateReviewIcon(UiTheme.TextPrimary, 18),
@@ -604,10 +782,11 @@ namespace BinItOrKeepIt
                 FontWeights.Medium,
                 10,
                 new Thickness(18, 9, 18, 9));
-            _finishReviewButton.HorizontalAlignment = HorizontalAlignment.Right;
             _finishReviewButton.Click += OnFinishAndReviewClicked;
-            Grid.SetColumn(_finishReviewButton, 2);
-            topBar.Children.Add(_finishReviewButton);
+            rightGroup.Children.Add(_finishReviewButton);
+
+            Grid.SetColumn(rightGroup, 2);
+            topBar.Children.Add(rightGroup);
 
             topBarWrapper.Children.Add(topBar);
 
@@ -712,8 +891,17 @@ namespace BinItOrKeepIt
             _zoomHintPill.Child = _zoomHintText;
             _photoStage.Children.Add(_zoomHintPill);
 
-            Grid.SetRow(_photoStage, 1);
-            host.Children.Add(_photoStage);
+            // MIDDLE AREA: Left = Photo Stage + Date Caption, Right = Collapsible Move-to-Folder Sidebar
+            Grid middleArea = new Grid();
+            middleArea.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            middleArea.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            Grid photoColumn = new Grid();
+            photoColumn.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            photoColumn.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            Grid.SetRow(_photoStage, 0);
+            photoColumn.Children.Add(_photoStage);
 
             // DATE TAKEN CAPTION
             _dateCaptionText = new TextBlock();
@@ -721,8 +909,18 @@ namespace BinItOrKeepIt
             _dateCaptionText.Foreground = UiTheme.TextSecondary;
             _dateCaptionText.HorizontalAlignment = HorizontalAlignment.Center;
             _dateCaptionText.Margin = new Thickness(16, 4, 16, 10);
-            Grid.SetRow(_dateCaptionText, 2);
-            host.Children.Add(_dateCaptionText);
+            Grid.SetRow(_dateCaptionText, 1);
+            photoColumn.Children.Add(_dateCaptionText);
+
+            Grid.SetColumn(photoColumn, 0);
+            middleArea.Children.Add(photoColumn);
+
+            _folderSidebar = BuildFolderSidebar();
+            Grid.SetColumn(_folderSidebar, 1);
+            middleArea.Children.Add(_folderSidebar);
+
+            Grid.SetRow(middleArea, 1);
+            host.Children.Add(middleArea);
 
             // BOTTOM ACTION BAR (3-column layout: spacer | centered Bin/Keep | bottom-right Open Folder)
             Border bottomBar = new Border();
@@ -810,10 +1008,429 @@ namespace BinItOrKeepIt
             bottomStack.Children.Add(shortcuts);
 
             bottomBar.Child = bottomStack;
-            Grid.SetRow(bottomBar, 3);
+            Grid.SetRow(bottomBar, 2);
             host.Children.Add(bottomBar);
 
             return host;
+        }
+
+        private Border BuildFolderSidebar()
+        {
+            Border sidebar = new Border();
+            sidebar.Width = 294;
+            sidebar.Background = UiTheme.SurfaceCard;
+            sidebar.BorderBrush = UiTheme.BorderSubtle;
+            sidebar.BorderThickness = new Thickness(1, 0, 0, 0);
+            sidebar.Visibility = Visibility.Collapsed;
+
+            Grid layout = new Grid();
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Header
+            layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Folder list
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Footer buttons
+
+            // Sidebar Header
+            Border headerBox = new Border();
+            headerBox.BorderBrush = UiTheme.BorderSubtle;
+            headerBox.BorderThickness = new Thickness(0, 0, 0, 1);
+            headerBox.Padding = new Thickness(16, 14, 12, 13);
+
+            StackPanel headerStack = new StackPanel();
+
+            Grid titleRow = new Grid();
+            titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            TextBlock heading = new TextBlock();
+            heading.Text = "Move Kept Photo To:";
+            heading.FontSize = 16.5;
+            heading.FontWeight = FontWeights.SemiBold;
+            heading.Foreground = UiTheme.TextPrimary;
+            heading.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(heading, 0);
+            titleRow.Children.Add(heading);
+
+            Button hideBtn = UiTheme.CreateStyledButton(
+                string.Empty,
+                UiTheme.CreateCloseIcon(UiTheme.TextSecondary, 14),
+                Brushes.Transparent,
+                UiTheme.SurfaceElevated,
+                UiTheme.SurfaceHover,
+                UiTheme.TextSecondary,
+                null,
+                13,
+                FontWeights.Normal,
+                6,
+                new Thickness(6));
+            hideBtn.Width = 28;
+            hideBtn.Height = 28;
+            hideBtn.ToolTip = "Hide sidebar";
+            hideBtn.Click += (s, e) => SetSidebarOpen(false);
+            // Center the icon cleanly inside the compact close button
+            StackPanel hideSp = hideBtn.Content as StackPanel;
+            if (hideSp != null && hideSp.Children.Count > 0)
+            {
+                FrameworkElement iconFe = hideSp.Children[0] as FrameworkElement;
+                if (iconFe != null) iconFe.Margin = new Thickness(0);
+                if (hideSp.Children.Count > 1) hideSp.Children.RemoveAt(1);
+            }
+            Grid.SetColumn(hideBtn, 1);
+            titleRow.Children.Add(hideBtn);
+
+            headerStack.Children.Add(titleRow);
+
+            TextBlock helper = new TextBlock();
+            helper.Text = "Optional — leave unticked to keep it where it is.";
+            helper.FontSize = 13.5;
+            helper.Foreground = UiTheme.TextSecondary;
+            helper.TextWrapping = TextWrapping.Wrap;
+            helper.Margin = new Thickness(0, 5, 4, 0);
+            headerStack.Children.Add(helper);
+
+            headerBox.Child = headerStack;
+            Grid.SetRow(headerBox, 0);
+            layout.Children.Add(headerBox);
+
+            // Scrollable Folder List
+            ScrollViewer scroller = new ScrollViewer();
+            scroller.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            scroller.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            scroller.Padding = new Thickness(12, 12, 12, 12);
+
+            StackPanel listContainer = new StackPanel();
+
+            _folderEmptyHint = new TextBlock();
+            _folderEmptyHint.Text = "No folders added yet.\n\nClick \"+ Add Folder\" below to choose folders where you'd like to move kept photos.";
+            _folderEmptyHint.FontSize = 14.5;
+            _folderEmptyHint.Foreground = UiTheme.TextMuted;
+            _folderEmptyHint.TextWrapping = TextWrapping.Wrap;
+            _folderEmptyHint.LineHeight = 21;
+            _folderEmptyHint.Margin = new Thickness(4, 8, 4, 8);
+            listContainer.Children.Add(_folderEmptyHint);
+
+            _folderListPanel = new StackPanel();
+            listContainer.Children.Add(_folderListPanel);
+
+            scroller.Content = listContainer;
+            Grid.SetRow(scroller, 1);
+            layout.Children.Add(scroller);
+
+            // Footer: + Add Folder
+            Border footerBox = new Border();
+            footerBox.BorderBrush = UiTheme.BorderSubtle;
+            footerBox.BorderThickness = new Thickness(0, 1, 0, 0);
+            footerBox.Padding = new Thickness(12, 12, 12, 14);
+
+            Button addFolderBtn = UiTheme.CreateStyledButton(
+                "+ Add Folder",
+                null,
+                UiTheme.SurfaceElevated,
+                UiTheme.SurfaceHover,
+                UiTheme.SurfacePressed,
+                UiTheme.TextPrimary,
+                UiTheme.BorderStrong,
+                15.5,
+                FontWeights.SemiBold,
+                10,
+                new Thickness(14, 10, 14, 10));
+            addFolderBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+            addFolderBtn.ToolTip = "Pick an existing folder or create a new one";
+            addFolderBtn.Click += OnAddDestinationFolderClicked;
+            footerBox.Child = addFolderBtn;
+
+            Grid.SetRow(footerBox, 2);
+            layout.Children.Add(footerBox);
+
+            sidebar.Child = layout;
+            return sidebar;
+        }
+
+        private void OnToggleSidebarClicked(object sender, RoutedEventArgs e)
+        {
+            SetSidebarOpen(!_isSidebarOpen);
+        }
+
+        private void SetSidebarOpen(bool open)
+        {
+            _isSidebarOpen = open;
+            if (_folderSidebar != null)
+            {
+                _folderSidebar.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            }
+            if (_sidebarToggleButton != null)
+            {
+                _sidebarToggleButton.Background = open ? UiTheme.AccentBlueBg : UiTheme.SurfaceElevated;
+                _sidebarToggleButton.BorderBrush = open ? UiTheme.NeutralBlue : UiTheme.BorderStrong;
+            }
+        }
+
+        private void OnAddDestinationFolderClicked(object sender, RoutedEventArgs e)
+        {
+            string startDir = _savedMoveFolders.Count > 0
+                ? _savedMoveFolders[_savedMoveFolders.Count - 1]
+                : (_scanResult != null ? _scanResult.FolderPath : _sessionStore.LastFolderPath);
+
+            string picked = NativeShell.PickFolder(this, startDir, "Choose a Destination Folder", true);
+            if (string.IsNullOrEmpty(picked)) return;
+
+            _sessionStore.AddMoveFolder(picked);
+            _savedMoveFolders = _sessionStore.GetMoveFolders();
+            RebuildFolderSidebarList();
+        }
+
+        private void OnRemoveDestinationFolderClicked(string folderPath)
+        {
+            _sessionStore.RemoveMoveFolder(folderPath);
+            _savedMoveFolders = _sessionStore.GetMoveFolders();
+
+            string normRemoved = folderPath.TrimEnd('\\', '/');
+            if (!string.IsNullOrEmpty(_currentCheckedFolder)
+                && string.Equals(_currentCheckedFolder.TrimEnd('\\', '/'), normRemoved, StringComparison.OrdinalIgnoreCase))
+            {
+                _currentCheckedFolder = null;
+            }
+
+            // Clear any queued move assignments pointing to the removed folder (photos stay safely in place)
+            List<string> toClear = new List<string>();
+            foreach (KeyValuePair<string, string> kv in _moveDestinations)
+            {
+                if (!string.IsNullOrEmpty(kv.Value)
+                    && string.Equals(kv.Value.TrimEnd('\\', '/'), normRemoved, StringComparison.OrdinalIgnoreCase))
+                {
+                    toClear.Add(kv.Key);
+                }
+            }
+            for (int i = 0; i < toClear.Count; i++)
+            {
+                _moveDestinations.Remove(toClear[i]);
+            }
+
+            RebuildFolderSidebarList();
+            if (_currentScreen == AppScreen.Sorting)
+            {
+                UpdateSortingHeader();
+            }
+        }
+
+        private void RebuildFolderSidebarList()
+        {
+            if (_folderListPanel == null) return;
+
+            _folderListPanel.Children.Clear();
+            _folderRowRefs.Clear();
+
+            if (_savedMoveFolders == null || _savedMoveFolders.Count == 0)
+            {
+                if (_folderEmptyHint != null) _folderEmptyHint.Visibility = Visibility.Visible;
+                return;
+            }
+
+            if (_folderEmptyHint != null) _folderEmptyHint.Visibility = Visibility.Collapsed;
+
+            // Count leaf folder names so duplicate names show their parent folder for clarity
+            Dictionary<string, int> nameCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < _savedMoveFolders.Count; i++)
+            {
+                string leaf = GetFolderDisplayName(_savedMoveFolders[i]);
+                int c;
+                nameCounts.TryGetValue(leaf, out c);
+                nameCounts[leaf] = c + 1;
+            }
+
+            for (int i = 0; i < _savedMoveFolders.Count; i++)
+            {
+                string folderPath = _savedMoveFolders[i];
+                string leafName = GetFolderDisplayName(folderPath);
+                bool showParentHint = nameCounts.ContainsKey(leafName) && nameCounts[leafName] > 1;
+                Border row = CreateFolderSidebarRow(folderPath, leafName, showParentHint);
+                _folderListPanel.Children.Add(row);
+            }
+
+            RefreshFolderSidebarSelection();
+        }
+
+        private Border CreateFolderSidebarRow(string folderPath, string displayName, bool showParentHint)
+        {
+            Border rowBorder = new Border();
+            rowBorder.Background = UiTheme.SurfaceInset;
+            rowBorder.BorderBrush = UiTheme.BorderSubtle;
+            rowBorder.BorderThickness = new Thickness(1.25);
+            rowBorder.CornerRadius = new CornerRadius(10);
+            rowBorder.Padding = new Thickness(10, 9, 6, 9);
+            rowBorder.Margin = new Thickness(0, 0, 0, 8);
+            rowBorder.Cursor = Cursors.Hand;
+            rowBorder.ToolTip = folderPath;
+
+            Grid rowGrid = new Grid();
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); // Large checkbox box
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }); // Name
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); // Remove x
+
+            // Large checkbox visual (22x22)
+            Border checkBoxBorder = new Border();
+            checkBoxBorder.Width = 22;
+            checkBoxBorder.Height = 22;
+            checkBoxBorder.CornerRadius = new CornerRadius(5);
+            checkBoxBorder.Background = UiTheme.SurfaceElevated;
+            checkBoxBorder.BorderBrush = UiTheme.BorderStrong;
+            checkBoxBorder.BorderThickness = new Thickness(1.5);
+            checkBoxBorder.Margin = new Thickness(0, 0, 11, 0);
+            checkBoxBorder.VerticalAlignment = VerticalAlignment.Center;
+
+            UIElement checkMark = UiTheme.CreateCheckIcon(Brushes.White, 14);
+            checkMark.Visibility = Visibility.Collapsed;
+            checkBoxBorder.Child = checkMark;
+
+            Grid.SetColumn(checkBoxBorder, 0);
+            rowGrid.Children.Add(checkBoxBorder);
+
+            StackPanel nameStack = new StackPanel();
+            nameStack.VerticalAlignment = VerticalAlignment.Center;
+
+            TextBlock nameText = new TextBlock();
+            nameText.Text = displayName;
+            nameText.FontSize = 16;
+            nameText.FontWeight = FontWeights.Medium;
+            nameText.Foreground = UiTheme.TextPrimary;
+            nameText.TextTrimming = TextTrimming.CharacterEllipsis;
+            nameStack.Children.Add(nameText);
+
+            if (showParentHint)
+            {
+                string parent = Path.GetDirectoryName(folderPath.TrimEnd('\\', '/'));
+                string parentName = GetFolderDisplayName(parent);
+                if (!string.IsNullOrEmpty(parentName))
+                {
+                    TextBlock hintText = new TextBlock();
+                    hintText.Text = "in " + parentName;
+                    hintText.FontSize = 12;
+                    hintText.Foreground = UiTheme.TextMuted;
+                    hintText.TextTrimming = TextTrimming.CharacterEllipsis;
+                    nameStack.Children.Add(hintText);
+                }
+            }
+
+            Grid.SetColumn(nameStack, 1);
+            rowGrid.Children.Add(nameStack);
+
+            Button removeBtn = UiTheme.CreateStyledButton(
+                string.Empty,
+                UiTheme.CreateCloseIcon(UiTheme.TextMuted, 13),
+                Brushes.Transparent,
+                UiTheme.SurfaceHover,
+                UiTheme.SurfacePressed,
+                UiTheme.TextMuted,
+                null,
+                12,
+                FontWeights.Normal,
+                6,
+                new Thickness(5));
+            removeBtn.Width = 26;
+            removeBtn.Height = 26;
+            removeBtn.Margin = new Thickness(4, 0, 0, 0);
+            removeBtn.VerticalAlignment = VerticalAlignment.Center;
+            removeBtn.ToolTip = "Remove from list (does not delete the folder on your computer)";
+            StackPanel remSp = removeBtn.Content as StackPanel;
+            if (remSp != null && remSp.Children.Count > 0)
+            {
+                FrameworkElement remFe = remSp.Children[0] as FrameworkElement;
+                if (remFe != null) remFe.Margin = new Thickness(0);
+                if (remSp.Children.Count > 1) remSp.Children.RemoveAt(1);
+            }
+            string capturedPath = folderPath;
+            removeBtn.Click += (s, e) =>
+            {
+                e.Handled = true;
+                OnRemoveDestinationFolderClicked(capturedPath);
+            };
+            Grid.SetColumn(removeBtn, 2);
+            rowGrid.Children.Add(removeBtn);
+
+            rowBorder.Child = rowGrid;
+
+            FolderRowRefs refs = new FolderRowRefs();
+            refs.RowBorder = rowBorder;
+            refs.CheckBoxBorder = checkBoxBorder;
+            refs.CheckMark = checkMark;
+            refs.NameText = nameText;
+            _folderRowRefs[folderPath] = refs;
+
+            rowBorder.MouseLeftButtonUp += (s, e) =>
+            {
+                ToggleFolderSelection(capturedPath);
+            };
+            rowBorder.MouseEnter += (s, e) =>
+            {
+                bool isSelected = !string.IsNullOrEmpty(_currentCheckedFolder)
+                    && string.Equals(_currentCheckedFolder, capturedPath, StringComparison.OrdinalIgnoreCase);
+                if (!isSelected)
+                {
+                    rowBorder.Background = UiTheme.SurfaceElevated;
+                }
+            };
+            rowBorder.MouseLeave += (s, e) =>
+            {
+                bool isSelected = !string.IsNullOrEmpty(_currentCheckedFolder)
+                    && string.Equals(_currentCheckedFolder, capturedPath, StringComparison.OrdinalIgnoreCase);
+                rowBorder.Background = isSelected ? UiTheme.AccentBlueBg : UiTheme.SurfaceInset;
+            };
+
+            return rowBorder;
+        }
+
+        private void ToggleFolderSelection(string folderPath)
+        {
+            if (_currentScreen != AppScreen.Sorting) return;
+
+            bool wasSelected = !string.IsNullOrEmpty(_currentCheckedFolder)
+                && string.Equals(_currentCheckedFolder, folderPath, StringComparison.OrdinalIgnoreCase);
+
+            _currentCheckedFolder = wasSelected ? null : folderPath;
+
+            // If this photo is already marked Keep (e.g., after stepping back), keep its saved destination in sync
+            string currentPath = GetCurrentPhotoPath();
+            if (!string.IsNullOrEmpty(currentPath))
+            {
+                PhotoDecision d;
+                if (_decisions.TryGetValue(currentPath, out d) && d == PhotoDecision.Keep)
+                {
+                    if (!string.IsNullOrEmpty(_currentCheckedFolder))
+                    {
+                        _moveDestinations[currentPath] = _currentCheckedFolder;
+                    }
+                    else
+                    {
+                        _moveDestinations.Remove(currentPath);
+                    }
+                    UpdateSortingHeader();
+                }
+            }
+
+            RefreshFolderSidebarSelection();
+        }
+
+        private void RefreshFolderSidebarSelection()
+        {
+            foreach (KeyValuePair<string, FolderRowRefs> kv in _folderRowRefs)
+            {
+                bool isSelected = !string.IsNullOrEmpty(_currentCheckedFolder)
+                    && string.Equals(_currentCheckedFolder, kv.Key, StringComparison.OrdinalIgnoreCase);
+
+                FolderRowRefs refs = kv.Value;
+                refs.RowBorder.Background = isSelected ? UiTheme.AccentBlueBg : UiTheme.SurfaceInset;
+                refs.RowBorder.BorderBrush = isSelected ? UiTheme.NeutralBlue : UiTheme.BorderSubtle;
+                refs.CheckBoxBorder.Background = isSelected ? UiTheme.NeutralBlue : UiTheme.SurfaceElevated;
+                refs.CheckBoxBorder.BorderBrush = isSelected ? UiTheme.NeutralBlue : UiTheme.BorderStrong;
+                refs.CheckMark.Visibility = isSelected ? Visibility.Visible : Visibility.Collapsed;
+                refs.NameText.FontWeight = isSelected ? FontWeights.SemiBold : FontWeights.Medium;
+            }
+        }
+
+        private static string GetFolderDisplayName(string folderPath)
+        {
+            if (string.IsNullOrEmpty(folderPath)) return string.Empty;
+            string trimmed = folderPath.TrimEnd('\\', '/');
+            string leaf = Path.GetFileName(trimmed);
+            return string.IsNullOrEmpty(leaf) ? trimmed : leaf;
         }
 
         private Border BuildErrorCard()
@@ -988,10 +1605,27 @@ namespace BinItOrKeepIt
             }
 
             ResetZoom();
+
+            string currentPhotoPath = _scanResult.PhotoPaths[_currentIndex];
+            string savedDest;
+            PhotoDecision currentDec;
+            if (_decisions.TryGetValue(currentPhotoPath, out currentDec)
+                && currentDec == PhotoDecision.Keep
+                && _moveDestinations.TryGetValue(currentPhotoPath, out savedDest)
+                && !string.IsNullOrEmpty(savedDest))
+            {
+                _currentCheckedFolder = savedDest;
+            }
+            else
+            {
+                _currentCheckedFolder = null;
+            }
+
+            RefreshFolderSidebarSelection();
             UpdateSortingHeader();
 
             int gen = ++_loadGeneration;
-            string path = _scanResult.PhotoPaths[_currentIndex];
+            string path = currentPhotoPath;
 
             // Update Open Folder tooltip with current full path
             _openFolderButton.ToolTip = string.Format("Show in Windows Explorer (O)\n{0}", path);
@@ -1093,21 +1727,35 @@ namespace BinItOrKeepIt
             _undoButton.IsEnabled = _undoStack.Count > 0 || _currentIndex > 0;
 
             int binCount = CountByDecision(PhotoDecision.Bin);
+            int moveCount = CountQueuedMoves();
+            int pendingTotal = binCount + moveCount;
             UiTheme.SetButtonLabel(
                 _finishReviewButton,
-                binCount > 0 ? string.Format("Finish & Review ({0})", binCount) : "Finish & Review");
+                pendingTotal > 0 ? string.Format("Finish & Review ({0})", pendingTotal) : "Finish & Review");
 
             PhotoDecision currentDecision = PhotoDecision.Undecided;
+            string currentPath = null;
             if (_scanResult != null && _currentIndex >= 0 && _currentIndex < total)
             {
-                _decisions.TryGetValue(_scanResult.PhotoPaths[_currentIndex], out currentDecision);
+                currentPath = _scanResult.PhotoPaths[_currentIndex];
+                _decisions.TryGetValue(currentPath, out currentDecision);
             }
 
             if (currentDecision == PhotoDecision.Keep)
             {
-                _statusBadge.Background = UiTheme.KeptPillBg;
-                _statusBadgeText.Foreground = UiTheme.KeptPillText;
-                _statusBadgeText.Text = "Currently: Kept";
+                string moveDest;
+                if (currentPath != null && _moveDestinations.TryGetValue(currentPath, out moveDest) && !string.IsNullOrEmpty(moveDest))
+                {
+                    _statusBadge.Background = UiTheme.AccentBlueBg;
+                    _statusBadgeText.Foreground = UiTheme.AccentBlueText;
+                    _statusBadgeText.Text = string.Format("Currently: Move to {0}", GetFolderDisplayName(moveDest));
+                }
+                else
+                {
+                    _statusBadge.Background = UiTheme.KeptPillBg;
+                    _statusBadgeText.Foreground = UiTheme.KeptPillText;
+                    _statusBadgeText.Text = "Currently: Kept";
+                }
                 _statusBadge.Visibility = Visibility.Visible;
             }
             else if (currentDecision == PhotoDecision.Bin)
@@ -1159,14 +1807,28 @@ namespace BinItOrKeepIt
             string currentPath = _scanResult.PhotoPaths[_currentIndex];
             PhotoDecision prevDecision;
             _decisions.TryGetValue(currentPath, out prevDecision);
+            string prevMoveFolder;
+            _moveDestinations.TryGetValue(currentPath, out prevMoveFolder);
 
             UndoEntry entry = new UndoEntry();
             entry.Index = _currentIndex;
             entry.FilePath = currentPath;
             entry.PreviousDecision = prevDecision;
+            entry.PreviousMoveFolder = prevMoveFolder;
             _undoStack.Push(entry);
 
             _decisions[currentPath] = decision;
+
+            if (decision == PhotoDecision.Keep && !string.IsNullOrEmpty(_currentCheckedFolder))
+            {
+                _moveDestinations[currentPath] = _currentCheckedFolder;
+            }
+            else
+            {
+                _moveDestinations.Remove(currentPath);
+            }
+
+            _currentCheckedFolder = null;
 
             if (_currentIndex + 1 < _scanResult.PhotoPaths.Count)
             {
@@ -1214,6 +1876,15 @@ namespace BinItOrKeepIt
                 else
                 {
                     _decisions[last.FilePath] = last.PreviousDecision;
+                }
+
+                if (last.PreviousDecision == PhotoDecision.Keep && !string.IsNullOrEmpty(last.PreviousMoveFolder))
+                {
+                    _moveDestinations[last.FilePath] = last.PreviousMoveFolder;
+                }
+                else
+                {
+                    _moveDestinations.Remove(last.FilePath);
                 }
 
                 if (_scanResult != null && last.Index >= 0 && last.Index < _scanResult.PhotoPaths.Count)
@@ -1419,10 +2090,89 @@ namespace BinItOrKeepIt
             _reviewScroll.Background = UiTheme.BgCanvas;
             _reviewScroll.Padding = new Thickness(28, 22, 28, 22);
 
+            StackPanel reviewContentStack = new StackPanel();
+            reviewContentStack.Orientation = Orientation.Vertical;
+
+            // Optional Move-to-Folder summary card (shown whenever moves are queued)
+            _reviewMoveSection = new Border();
+            _reviewMoveSection.Background = UiTheme.SurfaceCard;
+            _reviewMoveSection.BorderBrush = UiTheme.AccentBlueBorder;
+            _reviewMoveSection.BorderThickness = new Thickness(1.25);
+            _reviewMoveSection.CornerRadius = new CornerRadius(14);
+            _reviewMoveSection.Padding = new Thickness(22, 18, 22, 18);
+            _reviewMoveSection.Margin = new Thickness(10, 0, 10, 18);
+            _reviewMoveSection.Visibility = Visibility.Collapsed;
+
+            StackPanel moveCardStack = new StackPanel();
+
+            Grid moveHeaderRow = new Grid();
+            moveHeaderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            moveHeaderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            StackPanel moveTitleGroup = new StackPanel();
+            moveTitleGroup.Orientation = Orientation.Horizontal;
+            moveTitleGroup.VerticalAlignment = VerticalAlignment.Center;
+
+            UIElement moveIcon = UiTheme.CreateFolderMoveIcon(UiTheme.AccentBlueText, 21);
+            FrameworkElement moveIconFe = moveIcon as FrameworkElement;
+            if (moveIconFe != null)
+            {
+                moveIconFe.Margin = new Thickness(0, 0, 10, 0);
+                moveIconFe.VerticalAlignment = VerticalAlignment.Center;
+            }
+            moveTitleGroup.Children.Add(moveIcon);
+
+            _reviewMoveTitleText = new TextBlock();
+            _reviewMoveTitleText.Text = "Photos to Move";
+            _reviewMoveTitleText.FontSize = 18;
+            _reviewMoveTitleText.FontWeight = FontWeights.SemiBold;
+            _reviewMoveTitleText.Foreground = UiTheme.TextPrimary;
+            _reviewMoveTitleText.VerticalAlignment = VerticalAlignment.Center;
+            moveTitleGroup.Children.Add(_reviewMoveTitleText);
+
+            Grid.SetColumn(moveTitleGroup, 0);
+            moveHeaderRow.Children.Add(moveTitleGroup);
+
+            _reviewMoveToggleBtn = UiTheme.CreateStyledButton(
+                "Hide previews",
+                null,
+                UiTheme.SurfaceElevated,
+                UiTheme.SurfaceHover,
+                UiTheme.SurfacePressed,
+                UiTheme.TextSecondary,
+                UiTheme.BorderStrong,
+                13.5,
+                FontWeights.Medium,
+                8,
+                new Thickness(12, 6, 12, 6));
+            _reviewMoveToggleBtn.Click += OnToggleReviewMovePreviewsClicked;
+            Grid.SetColumn(_reviewMoveToggleBtn, 1);
+            moveHeaderRow.Children.Add(_reviewMoveToggleBtn);
+
+            moveCardStack.Children.Add(moveHeaderRow);
+
+            _reviewMoveListPanel = new StackPanel();
+            _reviewMoveListPanel.Margin = new Thickness(0, 12, 0, 0);
+            moveCardStack.Children.Add(_reviewMoveListPanel);
+
+            _reviewMoveSection.Child = moveCardStack;
+            reviewContentStack.Children.Add(_reviewMoveSection);
+
+            _reviewBinSectionHeader = new TextBlock();
+            _reviewBinSectionHeader.Text = "Photos marked to bin";
+            _reviewBinSectionHeader.FontSize = 17;
+            _reviewBinSectionHeader.FontWeight = FontWeights.SemiBold;
+            _reviewBinSectionHeader.Foreground = UiTheme.TextSecondary;
+            _reviewBinSectionHeader.Margin = new Thickness(12, 4, 12, 8);
+            _reviewBinSectionHeader.Visibility = Visibility.Collapsed;
+            reviewContentStack.Children.Add(_reviewBinSectionHeader);
+
             _reviewWrapPanel = new WrapPanel();
             _reviewWrapPanel.Orientation = Orientation.Horizontal;
             _reviewWrapPanel.HorizontalAlignment = HorizontalAlignment.Left;
-            _reviewScroll.Content = _reviewWrapPanel;
+            reviewContentStack.Children.Add(_reviewWrapPanel);
+
+            _reviewScroll.Content = reviewContentStack;
             centerArea.Children.Add(_reviewScroll);
 
             // Empty state (dark card)
@@ -1511,8 +2261,40 @@ namespace BinItOrKeepIt
                 FontWeights.Bold,
                 12,
                 new Thickness(28, 15, 30, 15));
-            _confirmRecycleButton.Click += OnConfirmRecycleClicked;
+            _confirmRecycleButton.Click += OnConfirmOrganiseClicked;
             rightBtns.Children.Add(_confirmRecycleButton);
+
+            _confirmMoveOnlyButton = UiTheme.CreateStyledButton(
+                "Move Photos to Chosen Folders",
+                UiTheme.CreateFolderMoveIcon(Brushes.White, 22),
+                UiTheme.NeutralBlue,
+                UiTheme.NeutralBlueHover,
+                UiTheme.NeutralBluePressed,
+                Brushes.White,
+                null,
+                19.5,
+                FontWeights.Bold,
+                12,
+                new Thickness(28, 15, 30, 15));
+            _confirmMoveOnlyButton.Visibility = Visibility.Collapsed;
+            _confirmMoveOnlyButton.Click += OnConfirmOrganiseClicked;
+            rightBtns.Children.Add(_confirmMoveOnlyButton);
+
+            _confirmOrganiseButton = UiTheme.CreateStyledButton(
+                "Confirm & Organise Photos",
+                UiTheme.CreateCheckIcon(Brushes.White, 22),
+                UiTheme.NeutralBlue,
+                UiTheme.NeutralBlueHover,
+                UiTheme.NeutralBluePressed,
+                Brushes.White,
+                null,
+                19.5,
+                FontWeights.Bold,
+                12,
+                new Thickness(28, 15, 30, 15));
+            _confirmOrganiseButton.Visibility = Visibility.Collapsed;
+            _confirmOrganiseButton.Click += OnConfirmOrganiseClicked;
+            rightBtns.Children.Add(_confirmOrganiseButton);
 
             _finishKeepAllButton = UiTheme.CreateStyledButton(
                 "Finish & Keep All Photos",
@@ -1544,9 +2326,13 @@ namespace BinItOrKeepIt
         {
             CancelReviewThumbLoader();
             _reviewWrapPanel.Children.Clear();
+            _reviewMoveListPanel.Children.Clear();
             _reviewCards.Clear();
             _reviewDisplayPaths.Clear();
+            _reviewMoveGroupRefs.Clear();
+            _reviewMovePreviewsVisible = true;
 
+            List<string> binPaths = new List<string>();
             if (_scanResult != null)
             {
                 for (int i = 0; i < _scanResult.PhotoPaths.Count; i++)
@@ -1555,12 +2341,14 @@ namespace BinItOrKeepIt
                     PhotoDecision d;
                     if (_decisions.TryGetValue(path, out d) && d == PhotoDecision.Bin)
                     {
-                        _reviewDisplayPaths.Add(path);
+                        binPaths.Add(path);
                     }
                 }
             }
 
-            if (_reviewDisplayPaths.Count == 0)
+            int moveCount = BuildReviewMoveCardsAndQueueThumbs();
+
+            if (binPaths.Count == 0 && moveCount == 0)
             {
                 _reviewScroll.Visibility = Visibility.Collapsed;
                 _reviewEmptyState.Visibility = Visibility.Visible;
@@ -1570,21 +2358,387 @@ namespace BinItOrKeepIt
             {
                 _reviewScroll.Visibility = Visibility.Visible;
                 _reviewEmptyState.Visibility = Visibility.Collapsed;
-                _reviewSubText.Visibility = Visibility.Visible;
 
-                for (int i = 0; i < _reviewDisplayPaths.Count; i++)
+                if (binPaths.Count > 0 && moveCount > 0)
                 {
-                    string filePath = _reviewDisplayPaths[i];
-                    Border card = CreateReviewThumbnailCard(filePath);
-                    _reviewWrapPanel.Children.Add(card);
+                    _reviewSubText.Text = "Click any photo below if you've changed your mind and want to leave it where it is instead.";
+                    _reviewSubText.Visibility = Visibility.Visible;
+                }
+                else if (binPaths.Count > 0)
+                {
+                    _reviewSubText.Text = "Click any photo below if you've changed your mind and want to keep it instead.";
+                    _reviewSubText.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    _reviewSubText.Text = "Click any photo below if you've changed your mind and want to leave it in its original folder instead.";
+                    _reviewSubText.Visibility = Visibility.Visible;
+                }
+
+                if (binPaths.Count > 0)
+                {
+                    _reviewWrapPanel.Visibility = Visibility.Visible;
+                    _reviewBinSectionHeader.Visibility = moveCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+                    for (int i = 0; i < binPaths.Count; i++)
+                    {
+                        string filePath = binPaths[i];
+                        _reviewDisplayPaths.Add(filePath);
+                        Border card = CreateReviewThumbnailCard(filePath);
+                        _reviewWrapPanel.Children.Add(card);
+                    }
+                }
+                else
+                {
+                    _reviewWrapPanel.Visibility = Visibility.Collapsed;
+                    _reviewBinSectionHeader.Visibility = Visibility.Collapsed;
+                }
+
+                if (_reviewDisplayPaths.Count > 0)
+                {
+                    StartReviewThumbLoader();
                 }
 
                 _reviewScroll.ScrollToTop();
-                StartReviewThumbLoader();
             }
 
             UpdateReviewCounters();
             SwitchScreen(AppScreen.Review);
+        }
+
+        private void OnToggleReviewMovePreviewsClicked(object sender, RoutedEventArgs e)
+        {
+            _reviewMovePreviewsVisible = !_reviewMovePreviewsVisible;
+            UiTheme.SetButtonLabel(
+                _reviewMoveToggleBtn,
+                _reviewMovePreviewsVisible ? "Hide previews" : "Show previews");
+
+            Visibility vis = _reviewMovePreviewsVisible ? Visibility.Visible : Visibility.Collapsed;
+            for (int i = 0; i < _reviewMoveGroupRefs.Count; i++)
+            {
+                if (_reviewMoveGroupRefs[i].ThumbPanel != null)
+                {
+                    _reviewMoveGroupRefs[i].ThumbPanel.Visibility = vis;
+                }
+            }
+        }
+
+        private Dictionary<string, List<string>> GroupQueuedMovesByFolder()
+        {
+            Dictionary<string, List<string>> grouped = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            if (_scanResult == null) return grouped;
+
+            for (int i = 0; i < _scanResult.PhotoPaths.Count; i++)
+            {
+                string path = _scanResult.PhotoPaths[i];
+                PhotoDecision d;
+                string dest;
+                if (_decisions.TryGetValue(path, out d)
+                    && d == PhotoDecision.Keep
+                    && _moveDestinations.TryGetValue(path, out dest)
+                    && !string.IsNullOrEmpty(dest))
+                {
+                    List<string> list;
+                    if (!grouped.TryGetValue(dest, out list))
+                    {
+                        list = new List<string>();
+                        grouped[dest] = list;
+                    }
+                    list.Add(path);
+                }
+            }
+
+            return grouped;
+        }
+
+        private int BuildReviewMoveCardsAndQueueThumbs()
+        {
+            if (_reviewMoveSection == null || _reviewMoveListPanel == null) return 0;
+
+            Dictionary<string, List<string>> grouped = GroupQueuedMovesByFolder();
+            int totalMoves = 0;
+            foreach (KeyValuePair<string, List<string>> kv in grouped)
+            {
+                totalMoves += kv.Value.Count;
+            }
+
+            if (totalMoves == 0)
+            {
+                _reviewMoveSection.Visibility = Visibility.Collapsed;
+                return 0;
+            }
+
+            _reviewMoveSection.Visibility = Visibility.Visible;
+            _reviewMoveTitleText.Text = string.Format("Photos to Move ({0})", totalMoves);
+            UiTheme.SetButtonLabel(
+                _reviewMoveToggleBtn,
+                _reviewMovePreviewsVisible ? "Hide previews" : "Show previews");
+
+            _reviewMoveListPanel.Children.Clear();
+            _reviewMoveGroupRefs.Clear();
+
+            // Order by user's sidebar list first, then any extra folders
+            List<string> orderedFolders = new List<string>();
+            HashSet<string> added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            for (int i = 0; i < _savedMoveFolders.Count; i++)
+            {
+                string f = _savedMoveFolders[i];
+                if (grouped.ContainsKey(f) && added.Add(f))
+                {
+                    orderedFolders.Add(f);
+                }
+            }
+            foreach (string f in grouped.Keys)
+            {
+                if (added.Add(f))
+                {
+                    orderedFolders.Add(f);
+                }
+            }
+
+            for (int i = 0; i < orderedFolders.Count; i++)
+            {
+                string destFolder = orderedFolders[i];
+                List<string> files = grouped[destFolder];
+
+                Border rowBox = new Border();
+                rowBox.Background = UiTheme.SurfaceInset;
+                rowBox.BorderBrush = UiTheme.BorderSubtle;
+                rowBox.BorderThickness = new Thickness(1);
+                rowBox.CornerRadius = new CornerRadius(12);
+                rowBox.Padding = new Thickness(16, 12, 16, 12);
+                rowBox.Margin = new Thickness(0, i == 0 ? 0 : 12, 0, 0);
+
+                StackPanel rowStack = new StackPanel();
+
+                TextBlock summaryLine = new TextBlock();
+                summaryLine.Text = string.Format(
+                    "{0}  →  {1}",
+                    UiTheme.Plural(files.Count, "photo", "photos"),
+                    GetFolderDisplayName(destFolder));
+                summaryLine.FontSize = 16;
+                summaryLine.FontWeight = FontWeights.SemiBold;
+                summaryLine.Foreground = UiTheme.TextPrimary;
+                rowStack.Children.Add(summaryLine);
+
+                TextBlock pathLine = new TextBlock();
+                pathLine.Text = destFolder;
+                pathLine.FontSize = 12.5;
+                pathLine.Foreground = UiTheme.TextMuted;
+                pathLine.TextTrimming = TextTrimming.CharacterEllipsis;
+                pathLine.Margin = new Thickness(0, 2, 0, 0);
+                rowStack.Children.Add(pathLine);
+
+                WrapPanel moveThumbs = new WrapPanel();
+                moveThumbs.Orientation = Orientation.Horizontal;
+                moveThumbs.HorizontalAlignment = HorizontalAlignment.Left;
+                moveThumbs.Margin = new Thickness(-8, 10, -8, -4);
+                moveThumbs.Visibility = _reviewMovePreviewsVisible ? Visibility.Visible : Visibility.Collapsed;
+
+                for (int j = 0; j < files.Count; j++)
+                {
+                    string filePath = files[j];
+                    _reviewDisplayPaths.Add(filePath);
+                    Border moveCard = CreateReviewMoveThumbnailCard(filePath, destFolder);
+                    moveThumbs.Children.Add(moveCard);
+                }
+
+                rowStack.Children.Add(moveThumbs);
+                rowBox.Child = rowStack;
+                _reviewMoveListPanel.Children.Add(rowBox);
+
+                ReviewMoveGroupRefs groupRefs = new ReviewMoveGroupRefs();
+                groupRefs.DestinationFolder = destFolder;
+                groupRefs.SummaryText = summaryLine;
+                groupRefs.ThumbPanel = moveThumbs;
+                groupRefs.PhotoPaths = new List<string>(files);
+                _reviewMoveGroupRefs.Add(groupRefs);
+            }
+
+            return totalMoves;
+        }
+
+        private Border CreateReviewMoveThumbnailCard(string filePath, string destinationFolder)
+        {
+            bool knownUnreadable = _unreadableFiles.Contains(filePath);
+            string destName = GetFolderDisplayName(destinationFolder);
+
+            Border outer = new Border();
+            outer.Width = 224;
+            outer.Background = UiTheme.SurfaceCard;
+            outer.BorderBrush = knownUnreadable ? UiTheme.AccentAmberBorder : UiTheme.AccentBlueBorder;
+            outer.BorderThickness = new Thickness(1.75);
+            outer.CornerRadius = new CornerRadius(14);
+            outer.Padding = new Thickness(10);
+            outer.Margin = new Thickness(8);
+            outer.Cursor = Cursors.Hand;
+            outer.Effect = UiTheme.CreateSubtleShadow();
+            outer.ToolTip = knownUnreadable
+                ? string.Format("Unreadable file — moving to {0}.\nClick to leave it in its original folder instead.", destName)
+                : string.Format("Moving to {0} — click to leave it in its original folder instead", destName);
+
+            StackPanel stack = new StackPanel();
+
+            Border thumbFrame = new Border();
+            thumbFrame.Width = 200;
+            thumbFrame.Height = 166;
+            thumbFrame.CornerRadius = new CornerRadius(10);
+            thumbFrame.Background = UiTheme.BgCanvas;
+            thumbFrame.ClipToBounds = true;
+
+            Grid thumbGrid = new Grid();
+            thumbGrid.Clip = new RectangleGeometry(new Rect(0, 0, 200, 166), 10, 10);
+
+            Border placeholder = new Border();
+            placeholder.Background = UiTheme.SurfaceInset;
+            UIElement phIcon = UiTheme.CreateBrokenPhotoIcon(UiTheme.TextMuted, 34);
+            FrameworkElement phFe = phIcon as FrameworkElement;
+            if (phFe != null)
+            {
+                phFe.HorizontalAlignment = HorizontalAlignment.Center;
+                phFe.VerticalAlignment = VerticalAlignment.Center;
+            }
+            placeholder.Child = phIcon;
+            thumbGrid.Children.Add(placeholder);
+
+            Image thumbImg = new Image();
+            thumbImg.Stretch = Stretch.Uniform;
+            thumbImg.HorizontalAlignment = HorizontalAlignment.Center;
+            thumbImg.VerticalAlignment = VerticalAlignment.Center;
+            RenderOptions.SetBitmapScalingMode(thumbImg, BitmapScalingMode.HighQuality);
+            thumbGrid.Children.Add(thumbImg);
+
+            Border keptOverlay = new Border();
+            keptOverlay.Background = UiTheme.KeptVeilBg;
+            keptOverlay.Visibility = Visibility.Collapsed;
+            thumbGrid.Children.Add(keptOverlay);
+
+            Border unreadablePill = new Border();
+            unreadablePill.Background = UiTheme.AccentAmberBg;
+            unreadablePill.BorderBrush = UiTheme.AccentAmberBorder;
+            unreadablePill.BorderThickness = new Thickness(1);
+            unreadablePill.CornerRadius = new CornerRadius(8);
+            unreadablePill.Padding = new Thickness(7, 3, 8, 3);
+            unreadablePill.HorizontalAlignment = HorizontalAlignment.Left;
+            unreadablePill.VerticalAlignment = VerticalAlignment.Top;
+            unreadablePill.Margin = new Thickness(7);
+            unreadablePill.Visibility = knownUnreadable ? Visibility.Visible : Visibility.Collapsed;
+
+            StackPanel warnStack = new StackPanel();
+            warnStack.Orientation = Orientation.Horizontal;
+            UIElement warnIcon = UiTheme.CreateWarningTriangleIcon(UiTheme.AccentAmberText, 13);
+            FrameworkElement warnFe = warnIcon as FrameworkElement;
+            if (warnFe != null)
+            {
+                warnFe.Margin = new Thickness(0, 0, 5, 0);
+                warnFe.VerticalAlignment = VerticalAlignment.Center;
+            }
+            warnStack.Children.Add(warnIcon);
+
+            TextBlock warnText = new TextBlock();
+            warnText.Text = "Unreadable";
+            warnText.FontSize = 12;
+            warnText.FontWeight = FontWeights.SemiBold;
+            warnText.Foreground = UiTheme.AccentAmberText;
+            warnText.VerticalAlignment = VerticalAlignment.Center;
+            warnStack.Children.Add(warnText);
+
+            unreadablePill.Child = warnStack;
+            thumbGrid.Children.Add(unreadablePill);
+
+            // Top-right status pill ("Move" / "Staying")
+            Border statusPill = new Border();
+            statusPill.Background = UiTheme.NeutralBlue;
+            statusPill.CornerRadius = new CornerRadius(8);
+            statusPill.Padding = new Thickness(10, 4, 10, 4);
+            statusPill.HorizontalAlignment = HorizontalAlignment.Right;
+            statusPill.VerticalAlignment = VerticalAlignment.Top;
+            statusPill.Margin = new Thickness(7);
+
+            TextBlock statusText = new TextBlock();
+            statusText.Text = "Move";
+            statusText.FontSize = 13;
+            statusText.FontWeight = FontWeights.SemiBold;
+            statusText.Foreground = Brushes.White;
+            statusPill.Child = statusText;
+            thumbGrid.Children.Add(statusPill);
+
+            thumbFrame.Child = thumbGrid;
+            stack.Children.Add(thumbFrame);
+
+            TextBlock nameText = new TextBlock();
+            nameText.Text = Path.GetFileName(filePath);
+            nameText.FontSize = 14.5;
+            nameText.FontWeight = FontWeights.Medium;
+            nameText.Foreground = UiTheme.TextPrimary;
+            nameText.TextTrimming = TextTrimming.CharacterEllipsis;
+            nameText.Margin = new Thickness(2, 9, 2, 2);
+            stack.Children.Add(nameText);
+
+            outer.Child = stack;
+
+            ReviewCardRefs refs = new ReviewCardRefs();
+            refs.OuterCard = outer;
+            refs.Thumbnail = thumbImg;
+            refs.PlaceholderBox = placeholder;
+            refs.StatusPill = statusPill;
+            refs.StatusPillText = statusText;
+            refs.UnreadablePill = unreadablePill;
+            refs.KeptOverlay = keptOverlay;
+            refs.IsMoveCard = true;
+            refs.OriginalMoveFolder = destinationFolder;
+            _reviewCards[filePath] = refs;
+
+            outer.MouseLeftButtonUp += (s, e) => ToggleReviewMovePhoto(filePath);
+            outer.MouseEnter += (s, e) =>
+            {
+                bool isMoving = _moveDestinations.ContainsKey(filePath);
+                outer.Background = isMoving ? UiTheme.SurfaceElevated : UiTheme.KeptPillBg;
+            };
+            outer.MouseLeave += (s, e) =>
+            {
+                bool isMoving = _moveDestinations.ContainsKey(filePath);
+                outer.Background = isMoving ? UiTheme.SurfaceCard : UiTheme.AccentGreenBg;
+            };
+
+            return outer;
+        }
+
+        private void ToggleReviewMovePhoto(string filePath)
+        {
+            ReviewCardRefs refs;
+            if (!_reviewCards.TryGetValue(filePath, out refs) || !refs.IsMoveCard) return;
+
+            bool currentlyMoving = _moveDestinations.ContainsKey(filePath);
+            bool isUnreadable = _unreadableFiles.Contains(filePath);
+            string destName = GetFolderDisplayName(refs.OriginalMoveFolder);
+
+            if (currentlyMoving)
+            {
+                _moveDestinations.Remove(filePath);
+                refs.OuterCard.Background = UiTheme.AccentGreenBg;
+                refs.OuterCard.BorderBrush = UiTheme.KeepGreen;
+                refs.OuterCard.ToolTip = string.Format("Staying in original folder — click again to move to {0}", destName);
+                refs.StatusPill.Background = UiTheme.KeepGreen;
+                refs.StatusPillText.Text = "Staying";
+                refs.KeptOverlay.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _decisions[filePath] = PhotoDecision.Keep;
+                _moveDestinations[filePath] = refs.OriginalMoveFolder;
+                refs.OuterCard.Background = UiTheme.SurfaceCard;
+                refs.OuterCard.BorderBrush = isUnreadable ? UiTheme.AccentAmberBorder : UiTheme.AccentBlueBorder;
+                refs.OuterCard.ToolTip = isUnreadable
+                    ? string.Format("Unreadable file — moving to {0}.\nClick to leave it in its original folder instead.", destName)
+                    : string.Format("Moving to {0} — click to leave it in its original folder instead", destName);
+                refs.StatusPill.Background = UiTheme.NeutralBlue;
+                refs.StatusPillText.Text = "Move";
+                refs.KeptOverlay.Visibility = Visibility.Collapsed;
+            }
+
+            UpdateReviewCounters();
         }
 
         private Border CreateReviewThumbnailCard(string filePath)
@@ -1774,23 +2928,75 @@ namespace BinItOrKeepIt
         {
             int binCount = CountByDecision(PhotoDecision.Bin);
             int keptCount = CountByDecision(PhotoDecision.Keep);
+            int moveCount = CountQueuedMoves();
+            int stayCount = Math.Max(0, keptCount - moveCount);
 
-            _reviewHeaderText.Text = string.Format(
-                "You marked {0} to bin and kept {1}.",
-                UiTheme.Plural(binCount, "photo", "photos"),
-                UiTheme.Plural(keptCount, "photo", "photos"));
+            if (_reviewMoveGroupRefs.Count > 0)
+            {
+                _reviewMoveTitleText.Text = string.Format("Photos to Move ({0})", moveCount);
+                for (int i = 0; i < _reviewMoveGroupRefs.Count; i++)
+                {
+                    ReviewMoveGroupRefs group = _reviewMoveGroupRefs[i];
+                    int activeInGroup = 0;
+                    for (int j = 0; j < group.PhotoPaths.Count; j++)
+                    {
+                        string p = group.PhotoPaths[j];
+                        string dest;
+                        if (_moveDestinations.TryGetValue(p, out dest)
+                            && string.Equals(dest, group.DestinationFolder, StringComparison.OrdinalIgnoreCase))
+                        {
+                            activeInGroup++;
+                        }
+                    }
 
-            if (binCount > 0)
+                    group.SummaryText.Text = string.Format(
+                        "{0}  →  {1}",
+                        UiTheme.Plural(activeInGroup, "photo", "photos"),
+                        GetFolderDisplayName(group.DestinationFolder));
+                }
+            }
+
+            if (moveCount > 0 || _reviewMoveGroupRefs.Count > 0)
+            {
+                _reviewHeaderText.Text = string.Format(
+                    "You marked {0} to bin, {1} to move, and {2} to stay where they are.",
+                    UiTheme.Plural(binCount, "photo", "photos"),
+                    UiTheme.Plural(moveCount, "photo", "photos"),
+                    UiTheme.Plural(stayCount, "photo", "photos"));
+            }
+            else
+            {
+                _reviewHeaderText.Text = string.Format(
+                    "You marked {0} to bin and kept {1}.",
+                    UiTheme.Plural(binCount, "photo", "photos"),
+                    UiTheme.Plural(keptCount, "photo", "photos"));
+            }
+
+            _confirmRecycleButton.Visibility = Visibility.Collapsed;
+            _confirmMoveOnlyButton.Visibility = Visibility.Collapsed;
+            _confirmOrganiseButton.Visibility = Visibility.Collapsed;
+            _finishKeepAllButton.Visibility = Visibility.Collapsed;
+
+            if (binCount > 0 && moveCount > 0)
+            {
+                _confirmOrganiseButton.Visibility = Visibility.Visible;
+            }
+            else if (binCount > 0)
             {
                 UiTheme.SetButtonLabel(
                     _confirmRecycleButton,
                     string.Format("Move {0} to Recycle Bin", UiTheme.Plural(binCount, "Photo", "Photos")));
                 _confirmRecycleButton.Visibility = Visibility.Visible;
-                _finishKeepAllButton.Visibility = Visibility.Collapsed;
+            }
+            else if (moveCount > 0)
+            {
+                UiTheme.SetButtonLabel(
+                    _confirmMoveOnlyButton,
+                    string.Format("Move {0} to Chosen Folders", UiTheme.Plural(moveCount, "Photo", "Photos")));
+                _confirmMoveOnlyButton.Visibility = Visibility.Visible;
             }
             else
             {
-                _confirmRecycleButton.Visibility = Visibility.Collapsed;
                 _finishKeepAllButton.Visibility = Visibility.Visible;
             }
         }
@@ -1836,12 +3042,25 @@ namespace BinItOrKeepIt
                                     {
                                         _unreadableFiles.Add(p);
                                         refs.UnreadablePill.Visibility = Visibility.Visible;
-                                        PhotoDecision d;
-                                        bool isKept = _decisions.TryGetValue(p, out d) && d == PhotoDecision.Keep;
-                                        if (!isKept)
+                                        if (refs.IsMoveCard)
                                         {
-                                            refs.OuterCard.BorderBrush = UiTheme.AccentAmberBorder;
-                                            refs.OuterCard.ToolTip = "Unreadable file — double-check before moving to Recycle Bin.\nClick to keep this photo instead.";
+                                            if (_moveDestinations.ContainsKey(p))
+                                            {
+                                                refs.OuterCard.BorderBrush = UiTheme.AccentAmberBorder;
+                                                refs.OuterCard.ToolTip = string.Format(
+                                                    "Unreadable file — moving to {0}.\nClick to leave it in its original folder instead.",
+                                                    GetFolderDisplayName(refs.OriginalMoveFolder));
+                                            }
+                                        }
+                                        else
+                                        {
+                                            PhotoDecision d;
+                                            bool isKept = _decisions.TryGetValue(p, out d) && d == PhotoDecision.Keep;
+                                            if (!isKept)
+                                            {
+                                                refs.OuterCard.BorderBrush = UiTheme.AccentAmberBorder;
+                                                refs.OuterCard.ToolTip = "Unreadable file — double-check before moving to Recycle Bin.\nClick to keep this photo instead.";
+                                            }
                                         }
                                     }
                                 }
@@ -1898,27 +3117,44 @@ namespace BinItOrKeepIt
             LoadCurrentPhoto();
         }
 
-        private void OnConfirmRecycleClicked(object sender, RoutedEventArgs e)
+        private void OnConfirmOrganiseClicked(object sender, RoutedEventArgs e)
         {
             if (_isRecycling) return;
 
             List<string> toBin = new List<string>();
+            List<MoveRequest> toMove = new List<MoveRequest>();
+
             if (_scanResult != null)
             {
                 for (int i = 0; i < _scanResult.PhotoPaths.Count; i++)
                 {
                     string path = _scanResult.PhotoPaths[i];
                     PhotoDecision d;
-                    if (_decisions.TryGetValue(path, out d) && d == PhotoDecision.Bin)
+                    if (_decisions.TryGetValue(path, out d))
                     {
-                        toBin.Add(path);
+                        if (d == PhotoDecision.Bin)
+                        {
+                            toBin.Add(path);
+                        }
+                        else if (d == PhotoDecision.Keep)
+                        {
+                            string dest;
+                            if (_moveDestinations.TryGetValue(path, out dest) && !string.IsNullOrEmpty(dest))
+                            {
+                                MoveRequest req = new MoveRequest();
+                                req.SourcePath = path;
+                                req.DestinationFolder = dest;
+                                toMove.Add(req);
+                            }
+                        }
                     }
                 }
             }
 
-            if (toBin.Count == 0)
+            int totalWork = toBin.Count + toMove.Count;
+            if (totalWork == 0)
             {
-                FinishSessionAndShowComplete(new RecycleResult());
+                FinishSessionAndShowComplete(new OrganiseResult());
                 return;
             }
 
@@ -1927,23 +3163,66 @@ namespace BinItOrKeepIt
             _photoLoader.ClearCache();
             _photoImage.Source = null;
 
-            _busyTitleText.Text = "Moving photos to the Recycle Bin...";
-            _busyDetailText.Text = string.Format("0 of {0}", toBin.Count);
+            if (toBin.Count > 0 && toMove.Count > 0)
+            {
+                _busyTitleText.Text = "Organising your photos...";
+            }
+            else if (toMove.Count > 0)
+            {
+                _busyTitleText.Text = "Moving photos to your chosen folders...";
+            }
+            else
+            {
+                _busyTitleText.Text = "Moving photos to the Recycle Bin...";
+            }
+
+            _busyDetailText.Text = string.Format("0 of {0}", totalWork);
             _busyOverlay.Visibility = Visibility.Visible;
 
             Task.Run(() =>
             {
-                return NativeShell.MoveFilesToRecycleBin(toBin, (done, total) =>
+                OrganiseResult combined = new OrganiseResult();
+                int completedSoFar = 0;
+
+                if (toBin.Count > 0)
                 {
-                    Dispatcher.BeginInvoke(new Action(() =>
+                    RecycleResult binRes = NativeShell.MoveFilesToRecycleBin(toBin, (done, subTotal) =>
                     {
-                        _busyDetailText.Text = string.Format("{0} of {1}", done, total);
-                    }));
-                });
+                        int overall = done;
+                        Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            _busyDetailText.Text = string.Format("{0} of {1}", overall, totalWork);
+                        }));
+                    });
+                    combined.BinnedCount = binRes.MovedCount;
+                    combined.BinFailedFiles.AddRange(binRes.FailedFiles);
+                    completedSoFar += toBin.Count;
+                }
+
+                if (toMove.Count > 0)
+                {
+                    MoveBatchResult moveRes = NativeShell.MoveFilesToFolders(toMove, (done, subTotal) =>
+                    {
+                        int overall = completedSoFar + done;
+                        Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            _busyDetailText.Text = string.Format("{0} of {1}", overall, totalWork);
+                        }));
+                    });
+                    combined.MovedToFoldersCount = moveRes.MovedCount;
+                    combined.AlreadyInFolderCount = moveRes.AlreadyInFolderCount;
+                    foreach (KeyValuePair<string, int> kv in moveRes.MissingFolders)
+                    {
+                        combined.MissingFolders[kv.Key] = kv.Value;
+                    }
+                    combined.MoveFailedFiles.AddRange(moveRes.FailedFiles);
+                }
+
+                return combined;
             }).ContinueWith(t =>
             {
-                RecycleResult result = (t.IsFaulted || t.IsCanceled || t.Result == null)
-                    ? new RecycleResult()
+                OrganiseResult result = (t.IsFaulted || t.IsCanceled || t.Result == null)
+                    ? new OrganiseResult()
                     : t.Result;
 
                 Dispatcher.BeginInvoke(new Action(() =>
@@ -1958,10 +3237,10 @@ namespace BinItOrKeepIt
         private void OnFinishKeepAllClicked(object sender, RoutedEventArgs e)
         {
             CancelReviewThumbLoader();
-            FinishSessionAndShowComplete(new RecycleResult());
+            FinishSessionAndShowComplete(new OrganiseResult());
         }
 
-        private void FinishSessionAndShowComplete(RecycleResult result)
+        private void FinishSessionAndShowComplete(OrganiseResult result)
         {
             if (_scanResult != null)
             {
@@ -1969,38 +3248,95 @@ namespace BinItOrKeepIt
             }
 
             _decisions.Clear();
+            _moveDestinations.Clear();
             _unreadableFiles.Clear();
             _undoStack.Clear();
+            _currentCheckedFolder = null;
             _photoLoader.ClearCache();
 
-            if (result.MovedCount > 0)
+            _completeTitleText.Text = "All done!";
+
+            if (result.BinnedCount > 0 && result.MovedToFoldersCount > 0)
             {
-                string pronoun = result.MovedCount == 1 ? "it" : "them";
-                _completeTitleText.Text = "All done!";
+                _completeBodyText.Text = string.Format(
+                    "{0} moved to the Recycle Bin and {1} moved to your chosen folders.\nYou can still restore binned photos from the Recycle Bin if you ever change your mind.",
+                    UiTheme.Plural(result.BinnedCount, "photo", "photos"),
+                    UiTheme.Plural(result.MovedToFoldersCount, "photo", "photos"));
+            }
+            else if (result.BinnedCount > 0)
+            {
+                string pronoun = result.BinnedCount == 1 ? "it" : "them";
                 _completeBodyText.Text = string.Format(
                     "{0} moved to the Recycle Bin.\nYou can still restore {1} from there if you ever change your mind.",
-                    UiTheme.Plural(result.MovedCount, "photo", "photos"),
+                    UiTheme.Plural(result.BinnedCount, "photo", "photos"),
                     pronoun);
+            }
+            else if (result.MovedToFoldersCount > 0)
+            {
+                _completeBodyText.Text = string.Format(
+                    "{0} moved to your chosen folders.\nNothing was moved to the Recycle Bin.",
+                    UiTheme.Plural(result.MovedToFoldersCount, "photo", "photos"));
             }
             else
             {
-                _completeTitleText.Text = "All done!";
-                _completeBodyText.Text = "All of your photos were kept safe.\nNothing was moved to the Recycle Bin.";
+                _completeBodyText.Text = "All of your photos were kept safe.\nNothing was moved or sent to the Recycle Bin.";
             }
 
-            if (result.FailedFiles.Count > 0)
+            List<string> notices = new List<string>();
+            bool hasHardError = false;
+
+            if (result.MissingFolders.Count > 0)
             {
-                int showCount = Math.Min(result.FailedFiles.Count, 5);
-                string sample = string.Join(", ", result.FailedFiles.GetRange(0, showCount));
-                if (result.FailedFiles.Count > showCount)
+                List<string> missingParts = new List<string>();
+                foreach (KeyValuePair<string, int> kv in result.MissingFolders)
                 {
-                    sample += string.Format(" (and {0} more)", result.FailedFiles.Count - showCount);
+                    missingParts.Add(string.Format(
+                        "{0} ({1})",
+                        GetFolderDisplayName(kv.Key),
+                        UiTheme.Plural(kv.Value, "photo", "photos")));
                 }
 
-                _completeWarningText.Text = string.Format(
+                notices.Add(string.Format(
+                    "Some photos were left safely in their original folder because a chosen destination folder could no longer be found: {0}.",
+                    string.Join(", ", missingParts)));
+            }
+
+            List<string> allFailed = new List<string>();
+            allFailed.AddRange(result.BinFailedFiles);
+            allFailed.AddRange(result.MoveFailedFiles);
+
+            if (allFailed.Count > 0)
+            {
+                hasHardError = true;
+                int showCount = Math.Min(allFailed.Count, 5);
+                string sample = string.Join(", ", allFailed.GetRange(0, showCount));
+                if (allFailed.Count > showCount)
+                {
+                    sample += string.Format(" (and {0} more)", allFailed.Count - showCount);
+                }
+
+                notices.Add(string.Format(
                     "Note: {0} could not be moved (it may be open in another program): {1}",
-                    UiTheme.Plural(result.FailedFiles.Count, "photo", "photos"),
-                    sample);
+                    UiTheme.Plural(allFailed.Count, "photo", "photos"),
+                    sample));
+            }
+
+            if (notices.Count > 0)
+            {
+                if (hasHardError)
+                {
+                    _completeWarningBox.Background = UiTheme.AccentRedBg;
+                    _completeWarningBox.BorderBrush = UiTheme.AccentRedBorder;
+                    _completeWarningText.Foreground = UiTheme.BinPillText;
+                }
+                else
+                {
+                    _completeWarningBox.Background = UiTheme.AccentAmberBg;
+                    _completeWarningBox.BorderBrush = UiTheme.AccentAmberBorder;
+                    _completeWarningText.Foreground = UiTheme.AccentAmberText;
+                }
+
+                _completeWarningText.Text = string.Join("\n\n", notices);
                 _completeWarningBox.Visibility = Visibility.Visible;
             }
             else
@@ -2213,7 +3549,29 @@ namespace BinItOrKeepIt
             else if (e.Key == Key.Right)
             {
                 e.Handled = true;
-                NavigateNextPhoto();
+                if (!string.IsNullOrEmpty(_currentCheckedFolder))
+                {
+                    string currentPath = GetCurrentPhotoPath();
+                    PhotoDecision d;
+                    string existingDest;
+                    bool alreadySavedSame = !string.IsNullOrEmpty(currentPath)
+                        && _decisions.TryGetValue(currentPath, out d) && d == PhotoDecision.Keep
+                        && _moveDestinations.TryGetValue(currentPath, out existingDest)
+                        && string.Equals(existingDest, _currentCheckedFolder, StringComparison.OrdinalIgnoreCase);
+
+                    if (alreadySavedSame)
+                    {
+                        NavigateNextPhoto();
+                    }
+                    else
+                    {
+                        RecordDecisionAndAdvance(PhotoDecision.Keep);
+                    }
+                }
+                else
+                {
+                    NavigateNextPhoto();
+                }
             }
             else if (e.Key == Key.D)
             {
@@ -2260,10 +3618,11 @@ namespace BinItOrKeepIt
             {
                 int binCount = CountByDecision(PhotoDecision.Bin);
                 int keptCount = CountByDecision(PhotoDecision.Keep);
+                int moveCount = CountQueuedMoves();
 
-                if (binCount > 0)
+                if (binCount > 0 || moveCount > 0)
                 {
-                    ExitPromptDialog dialog = new ExitPromptDialog(this, binCount);
+                    ExitPromptDialog dialog = new ExitPromptDialog(this, binCount, moveCount);
                     dialog.ShowDialog();
 
                     if (dialog.Choice == ExitPromptChoice.ReviewNow)
@@ -2304,7 +3663,23 @@ namespace BinItOrKeepIt
                 _scanResult.IncludeSubfolders,
                 _currentIndex,
                 _scanResult.PhotoPaths,
-                _decisions);
+                _decisions,
+                _moveDestinations);
+        }
+
+        private int CountQueuedMoves()
+        {
+            int count = 0;
+            foreach (KeyValuePair<string, string> kv in _moveDestinations)
+            {
+                if (string.IsNullOrEmpty(kv.Value)) continue;
+                PhotoDecision d;
+                if (_decisions.TryGetValue(kv.Key, out d) && d == PhotoDecision.Keep)
+                {
+                    count++;
+                }
+            }
+            return count;
         }
 
         private int CountByDecision(PhotoDecision target)

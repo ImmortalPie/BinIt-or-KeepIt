@@ -43,6 +43,7 @@ namespace BinItOrKeepIt
         public int Index { get; set; }
         public string FilePath { get; set; }
         public PhotoDecision PreviousDecision { get; set; }
+        public string PreviousMoveFolder { get; set; }
     }
 
     [DataContract]
@@ -53,6 +54,9 @@ namespace BinItOrKeepIt
 
         [DataMember(Name = "d")]
         public int Decision { get; set; }
+
+        [DataMember(Name = "m")]
+        public string MoveFolder { get; set; }
     }
 
     [DataContract]
@@ -88,10 +92,20 @@ namespace BinItOrKeepIt
         [DataMember(Name = "sessions")]
         public List<SavedSession> Sessions { get; set; }
 
+        [DataMember(Name = "moveFolders")]
+        public List<string> MoveFolders { get; set; }
+
         public AppStateData()
         {
             Sessions = new List<SavedSession>();
+            MoveFolders = new List<string>();
         }
+    }
+
+    public sealed class MoveRequest
+    {
+        public string SourcePath { get; set; }
+        public string DestinationFolder { get; set; }
     }
 
     public sealed class RecycleResult
@@ -102,6 +116,37 @@ namespace BinItOrKeepIt
         public RecycleResult()
         {
             FailedFiles = new List<string>();
+        }
+    }
+
+    public sealed class MoveBatchResult
+    {
+        public int MovedCount { get; set; }
+        public int AlreadyInFolderCount { get; set; }
+        public Dictionary<string, int> MissingFolders { get; set; }
+        public List<string> FailedFiles { get; set; }
+
+        public MoveBatchResult()
+        {
+            MissingFolders = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            FailedFiles = new List<string>();
+        }
+    }
+
+    public sealed class OrganiseResult
+    {
+        public int BinnedCount { get; set; }
+        public List<string> BinFailedFiles { get; set; }
+        public int MovedToFoldersCount { get; set; }
+        public int AlreadyInFolderCount { get; set; }
+        public Dictionary<string, int> MissingFolders { get; set; }
+        public List<string> MoveFailedFiles { get; set; }
+
+        public OrganiseResult()
+        {
+            BinFailedFiles = new List<string>();
+            MissingFolders = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            MoveFailedFiles = new List<string>();
         }
     }
 }

@@ -17,7 +17,7 @@ namespace BinItOrKeepIt
     {
         public ExitPromptChoice Choice { get; private set; }
 
-        public ExitPromptDialog(Window owner, int markedToBinCount)
+        public ExitPromptDialog(Window owner, int markedToBinCount, int markedToMoveCount)
         {
             Choice = ExitPromptChoice.Cancel;
             Owner = owner;
@@ -50,12 +50,29 @@ namespace BinItOrKeepIt
             title.Margin = new Thickness(0, 0, 0, 12);
             stack.Children.Add(title);
 
-            string photoWord = markedToBinCount == 1 ? "photo" : "photos";
+            string summaryMessage;
+            if (markedToBinCount > 0 && markedToMoveCount > 0)
+            {
+                summaryMessage = string.Format(
+                    "You have {0} marked to bin and {1} marked to move. Review them before closing?",
+                    UiTheme.Plural(markedToBinCount, "photo", "photos"),
+                    UiTheme.Plural(markedToMoveCount, "photo", "photos"));
+            }
+            else if (markedToMoveCount > 0)
+            {
+                summaryMessage = string.Format(
+                    "You have {0} marked to move to chosen folders. Review them before closing?",
+                    UiTheme.Plural(markedToMoveCount, "photo", "photos"));
+            }
+            else
+            {
+                summaryMessage = string.Format(
+                    "You have {0} marked to bin. Review them before closing?",
+                    UiTheme.Plural(markedToBinCount, "photo", "photos"));
+            }
+
             TextBlock msg = new TextBlock();
-            msg.Text = string.Format(
-                "You have {0} {1} marked to bin. Review them before closing?",
-                markedToBinCount,
-                photoWord);
+            msg.Text = summaryMessage;
             msg.FontFamily = UiTheme.PrimaryFont;
             msg.FontSize = 16.5;
             msg.Foreground = UiTheme.TextSecondary;
